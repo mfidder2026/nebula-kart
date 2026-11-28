@@ -1,7 +1,7 @@
 # Nebula Kart
 
 A pseudo-3D kart racer for the Commodore 64, written in 6502 assembly (Kick Assembler).
-Karts race across three alien worlds at 50 frames per second, with parallax skies,
+Karts race across five alien worlds at 50 frames per second, with parallax skies,
 hills, jumps, time gates and a sprite multiplexer for everything along the road.
 
 Nebula Kart has its own theme, characters and tracks. Classic arcade racers such as Buggy Boy
@@ -24,16 +24,20 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
 
 ## The game
 
-- **A cup of three tracks**, each with its own colour theme and layout:
+- **A cup of five tracks**, each with its own colour theme and layout:
   - **Dune Run**: a desert with orange mesas and yellow dunes under a purple sky.
   - **Ice Ridge**: white peaks, ice-blue mesas and snow.
   - **Lava Rift**: dark rocks, a red glow and rivers of lava.
+  - **Neon Canyon**: a night track with tight S-bends, pink mesas and purple and cyan kerbs.
+  - **Moss Moon**: long fast sweepers through green hills under a pale sky.
+
+  ![Neon Canyon and Moss Moon](docs/new-tracks.png)
 - **Three laps per track** against three rivals: ZEK-9, VARA and GLORB. You are NOVA.
 - **Countdown:** 3-2-1-GO! before every race.
 - **The finish:**
   - You get a bonus for your place: 2000, 1000 or 500 points.
   - Every second left on the clock is worth another 100 points.
-  - Win all three tracks for a 5000-point cup bonus.
+  - Finish all five tracks for a 5000-point cup bonus.
 - **The clock:** you start each track with 30 seconds.
   - **Time gates** (a post on both sides of the road, [picture](docs/gates.png)) add 10 seconds.
   - When the clock runs out, it is game over.
@@ -160,6 +164,8 @@ which builds the network version from this source and puts it on a disk with its
 - Up to four racers, each on their own C64 (C64 Ultimate, WiC64, or VICE), each with their
   own view of the race. The computer drives the empty karts.
 - In the lobby a host opens a table: the cup, or one track. The others sit down.
+- The HUD shows the racers' names from the lobby in their karts' colours. After each race it
+  shows the finishing order, after the cup the standings by score.
 - **Lockstep:** only the joystick inputs cross the network. Every C64 runs the whole race:
   - every person's kart gets the full physics, in the same order on every C64;
   - a kart's 32 bytes of state are swapped through the zero page;
@@ -176,4 +182,6 @@ which builds the network version from this source and puts it on a disk with its
 
 - **C128 monitor:** test it on a real C128.
 - **Network play:** test it on real C64 Ultimates.
-- **Real valleys** and a horizon that moves with the hills.
+- **Real valleys** and a horizon that moves with the hills: not planned for now. The road is
+  built from fixed character rows and every frame is already full; valleys would need a different
+  road renderer.
