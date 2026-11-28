@@ -30,7 +30,11 @@
 .const FX_MID   = 3
 .const FX_NEAR  = 4
 .const FX_ROAD  = 5
-.const SLOPEDL  = 44            // raster line after which road rows wait a frame
+// centre line characters after the slope codes (band 0: 4, bands 1 and 2: 3)
+.const CL0 = 228
+.const CL1 = 253
+.const CL2 = 221
+.const SLOPEDL  = 150           // raster line after which road rows wait a frame
 // slope charsets: road rows 1-4, 5-8, 9-12 (row 0 uses the flat charset)
 .label SLOPECS0 = $6800
 .label SLOPECS1 = $7000
@@ -100,6 +104,7 @@
 .label rDirty   = $6540         // per buffer/row: still to draw (2 x 16)
 .label rbcLo    = $6560         // per buffer/row: centre at the row's bottom boundary as drawn (2 x 16)
 .label rbcHi    = $6780
+.label oCl      = $67a0         // per buffer/row: centre line cell as drawn ($ff none), 2 x 16
 .label L18      = $6580         // colour list: $d018 value (0 = keep), 2 x 64
 // multiplexer: object "uses" (one pair of sprites at one height), 2 x 8,
 // and the raster events that reload a slot, sorted by line (2 x 8)
@@ -1932,7 +1937,7 @@ render: {
         sta anim
         jsr buildList
         jsr drawRoad
-        jsr drawSlopes
+        jsr drawSlopes          // boundaries (the sprites need them)
         jsr drawSky
         inc hudCnt              // HUD: 2 renders (both buffers) out of 8
         lda hudCnt
@@ -1941,6 +1946,7 @@ render: {
         jsr drawHud
 !:
         jsr drawSprites
+        jsr slopeRows
         rts
 }
 
@@ -2404,6 +2410,11 @@ same:       sty bChg+b
             sta bR0hi+b
         }
 
+        rts
+}
+
+// the road edge rows, drawn last: they use the time the frame has left
+slopeRows: {
         // rows near to far; when time runs out the rest waits a frame
         lda #0
         sta conn
@@ -2581,6 +2592,56 @@ g3:     lda nLs
         sta oRs,x
         lda nRe
         sta oRe,x
+        // dashed centre line: a stripe in the rumble colour, so it moves
+        // with the bands; only inside the road, from row 3 on
+        ldx rowI
+        lda bCLo,x
+        clc
+        adc bCLo+1,x
+        sta tLo
+        lda bCHi,x
+        adc bCHi+1,x
+        cmp #$80
+        ror
+        ror tLo                 // centre of the row (multicolour pixels)
+        cmp #0
+        bne clNone
+        lda tLo
+        lsr
+        lsr
+        sta zx1                 // its cell
+        cmp nLe
+        bcc clNone
+        cmp nRs
+        bcs clNone
+        txa
+        asl
+        asl
+        sta tmp
+        lda tLo
+        and #3
+        ora tmp
+        tay
+        lda clCode,y
+        cmp #$ff
+        beq clNone
+        ldy zx1
+        sta (rowPtr),y
+        jmp clOld
+clNone: lda #$ff
+        sta zx1
+clOld:  ldx oi                  // the old one back to road
+        ldy oCl,x
+        cpy zx1
+        beq next
+        cpy nLe
+        bcc clSet
+        cpy nRs
+        bcs clSet
+        lda #$55
+        sta (rowPtr),y
+clSet:  lda zx1
+        sta oCl,x
 next:   ldx rowI
         dex
         beq !+
@@ -2590,6 +2651,13 @@ next:   ldx rowI
 
 conn:        .byte 0
 conn2:       .byte 0
+// centre line character per row*4 + pixel: 1 pixel wide far, 2 nearer
+.function clCodeOf(r, p) {
+    .if (r < 3) .return $ff
+    .if (rowBand(r) == 0) .return CL0 + p
+    .return [rowBand(r) == 1 ? CL1 : CL2] + min(p, 2)
+}
+clCode:      .fill 13*4, clCodeOf(floor(i/4), mod(i, 4))
 
 // One slanted edge. In: aLo/aHi (top position), dd (change over the row),
 // Y = row*2+side. Draws its cells, out: ncs/nce = [first, end) clamped 0..40
@@ -5013,7 +5081,7 @@ emitSprite(oShadow, 1.0)
 //  Slanted road edges (rows 1-12): generated slope charsets and tables
 // =====================================================================
 .function bScale(b) { .return [8*b+1]/NLINES }          // scale at row boundary b
-.function rowW(r) { .return r<5 ? 2 : 4 }                // rumble width per row
+.function rowW(r) { .return r<5 ? 1 : [r<9 ? 2 : 3] }    // rumble width per row
 // edge change per row the tables are built for (left side; right = mirrored)
 .var dLoL = List().add(0,-21,-21,-21,-20,-15,-14,-13,-13,-14,-13,-12,-11).lock()
 .var dHiL = List().add(0, 10, 10, 10,  9,  5,  4,  3,  3,  3,  2,  2,  1).lock()
@@ -5113,6 +5181,16 @@ emitSprite(oShadow, 1.0)
     }
     .eval SL_SUBOFS.add(SL_RECOFS.size())
     .for (var b=0; b<3; b++) .print "slope charset " + b + ": " + nextCode.get(b) + " codes"
+    .if (nextCode.get(0) > CL0 || nextCode.get(1) > CL1 || nextCode.get(2) > CL2) .error "no room for the centre line characters"
+    // road ($55) with pixels in the rumble colour (%10)
+    .for (var l=0; l<8; l++) {
+        .for (var p=0; p<4; p++) .eval SL_CS.set(CL0*8 + p*8 + l, $55 ^ [$c0 >> [2*p]])
+        .for (var p=0; p<3; p++) {
+            .var v = $55 ^ [$f0 >> [2*p]]
+            .eval SL_CS.set(2048 + CL1*8 + p*8 + l, v)
+            .eval SL_CS.set(4096 + CL2*8 + p*8 + l, v)
+        }
+    }
     .if (nextCode.get(0) > [OPPTURN2-SLOPECS0]/8) .error "slope charset 0 runs into the kart sprites"
     .if (nextCode.get(2) > [PBUF-SLOPECS2]/8) .error "slope charset 2 runs into the player's sprites"
     .print "slope records: " + SL_RECOFS.size() + ", pool " + SL_POOL.size() + " bytes"

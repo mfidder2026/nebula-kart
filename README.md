@@ -58,8 +58,11 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
     pattern, so drawing a road row means writing bytes.
   - Rows 1-12 have slanted edges, drawn with three generated slope character sets
     ([before and after](docs/road-before-after.png)).
-  - Only what changed since this buffer was last drawn is redrawn. Rows that miss a raster
-    deadline wait one frame, which keeps the game at 50 fps in curves.
+  - Only what changed since this buffer was last drawn is redrawn. The slanted rows are drawn
+    last in each frame, after the sky and the sprites; rows that miss a raster deadline wait
+    one frame. So a busy frame (all rivals close) draws fewer rows instead of dropping a frame.
+  - A dashed centre line and narrow rumble strips use the same colour register, so both move
+    with the stripes. The centre line characters sit after the slope codes in each set.
 - **Stripes and hills cost no drawing:** a raster interrupt changes `$d021`-`$d023` per line.
   - The stripe edges come from a single lookup table.
   - A hill crest is a colour change: the road above the crest line gets the colour of the far
