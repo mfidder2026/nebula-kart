@@ -76,7 +76,7 @@ skip:   inx
         cpx #37
         bne !-
         // the C64 ROM font, 8 bytes used of every 16
-        lda #$33
+        lda #$31                // font ROM at $D000; KERNAL stays out (this code runs at $E000)
         sta $01
         ldx #0
 !:      .for (var p=0; p<8; p++) {

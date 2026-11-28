@@ -80,7 +80,7 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
   - The C128 monitor code is stored at `$5000` and `$6000` in the file and copied to `$E000`
     at start.
 
-## C128 race monitor (work in progress)
+## C128 race monitor
 
 On a Commodore 128 in C64 mode, the 80-column VDC chip stays reachable at `$D600`. Nebula Kart
 checks for a C128 at start (`$D030`) and then uses the 80-column screen as a second monitor:
@@ -89,10 +89,9 @@ checks for a C128 at start (`$D030`) and then uses the 80-column screen as a sec
 - the four karts moving on that map;
 - the standings, time, score and speed.
 
-On a plain C64 nothing changes.
+On a plain C64 nothing changes. Tested in VICE (`x128 -go64`), not yet on a real C128.
 
-**Status:** not working yet. On a C128 (tested in VICE `x128 -go64`) the program stops right
-after `RUN`, and the cause is still under investigation. On a C64 the game is fully playable.
+![the race monitor on the 80-column screen](docs/c128-monitor.png)
 
 ## Building
 
@@ -118,7 +117,7 @@ the border turns red while the CPU is busy, so you can see how much of each fram
 
 ## Roadmap
 
-- **C128 monitor:** finish it, so the map and standings work on a real C128.
+- **C128 monitor:** test it on a real C128.
 - **Network play** for up to four players with
   [Commodore64_Gameserver](https://github.com/mfidder2026/Commodore64_Gameserver). It will use
   the standard lobby and lockstep, over C64 Ultimate, WiC64 or RR-Net.
