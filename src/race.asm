@@ -30,7 +30,7 @@
 .const FX_MID   = 3
 .const FX_NEAR  = 4
 .const FX_ROAD  = 5
-.const SLOPEDL  = 48            // raster line after which road rows wait a frame
+.const SLOPEDL  = 44            // raster line after which road rows wait a frame
 // slope charsets: road rows 1-4, 5-8, 9-12 (row 0 uses the flat charset)
 .label SLOPECS0 = $6800
 .label SLOPECS1 = $7000
@@ -98,6 +98,8 @@
 .label oRs      = $6500
 .label oRe      = $6520
 .label rDirty   = $6540         // per buffer/row: still to draw (2 x 16)
+.label rbcLo    = $6560         // per buffer/row: centre at the row's bottom boundary as drawn (2 x 16)
+.label rbcHi    = $6780
 .label L18      = $6580         // colour list: $d018 value (0 = keep), 2 x 64
 // multiplexer: object "uses" (one pair of sprites at one height), 2 x 8,
 // and the raster events that reload a slot, sorted by line (2 x 8)
@@ -393,7 +395,7 @@ beginRace:
         ora #2
         sta $dd00
 
-        lda #$1b
+        lda #$0b               // screen off until both buffers are drawn
         sta $d011
         lda #$08
         sta $d016
@@ -438,11 +440,14 @@ beginRace:
         sta oCBhi,x
         lda #0
         sta rDirty,x
+        sta rbcHi,x
         sta oLs,x
         sta oLe,x
         sta oRs,x
         lda #40
         sta oRe,x
+        lda #80
+        sta rbcLo,x
         dex
         bpl !-
         lda #$ff
@@ -471,6 +476,13 @@ beginRace:
 
         lda #FRAMELINE
         sta $d012
+!:      lda $d012              // screen on at the bottom: the first frame is a finished one
+        cmp #FRAMELINE-4
+        bne !-
+        lda $d011
+        bmi !-
+        lda #$1b
+        sta $d011
         lda #1
         sta $d01a
         asl $d019
@@ -2383,6 +2395,8 @@ same:       sty bChg+b
         }
 
         // rows near to far; when time runs out the rest waits a frame
+        lda #0
+        sta conn
         ldx #NROWS-1
 rl:     stx rowI
         txa
@@ -2400,11 +2414,52 @@ want:   lda $d011               // lines 256-311 and 250-255: render just began
         bcs doRow
         cmp #SLOPEDL
         bcc doRow
-        lda #1
+defer:  lda #1
         sta rDirty,y
-        jmp next
-doRow:  lda #0
+        // the first row that waits: the row below it was just drawn with the
+        // new boundary between them, this one still shows the old one. Draw
+        // that row again from the old boundary, so the edge has no corner
+        lda conn
+        bne dnext
+        inc conn
+        cpx #NROWS-1
+        bcs dnext
+        lda rbcLo,y
+        sta bCLo+1,x
+        sta cLo
+        lda rbcHi,y
+        sta bCHi+1,x
+        lda cLo
+        sec
+        sbc halfB+1,x
+        sta bL1lo+1,x
+        lda bCHi+1,x
+        sbc #0
+        sta bL1hi+1,x
+        lda cLo
+        clc
+        adc halfB+1,x
+        sta bR0lo+1,x
+        lda bCHi+1,x
+        adc #0
+        sta bR0hi+1,x
+        inx
+        stx rowI
+        txa
+        ora oBase
+        tay
+        lda #1                  // and draw it properly again next time
+        sta conn2
+        jmp doRow
+dnext:  jmp next
+doRow:  lda conn2
         sta rDirty,y
+        lda #0
+        sta conn2
+        lda bCLo+1,x            // remember the bottom boundary as drawn
+        sta rbcLo,y
+        lda bCHi+1,x
+        sta rbcHi,y
         lda rowLo+12,x
         sta rowPtr
         sta edgeL.smcF+1
@@ -2522,6 +2577,9 @@ next:   ldx rowI
         jmp rl
 !:      rts
 }
+
+conn:        .byte 0
+conn2:       .byte 0
 
 // One slanted edge. In: aLo/aHi (top position), dd (change over the row),
 // Y = row*2+side. Draws its cells, out: ncs/nce = [first, end) clamped 0..40
@@ -3456,7 +3514,7 @@ drawObjects: {
         lda tHi
         and #127
         sta objS
-        lda #11
+        lda #8                  // steps ahead (further objects are dots at the horizon)
         sta kStep
         // in the air: the kart's shadow on the ground is the nearest use
         lda jumpT
@@ -4329,35 +4387,52 @@ starMap:     .fill 768, STARMAP.get(i)
 //  Sprites: hover kart seen from behind, scaled copies made here
 //  . = transparent  a = black outline  b = racer colour  c = yellow glow
 // ---------------------------------------------------------------------
-.var kartTop = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "........................",
+// a go-kart from behind: front tyres high and small, big rear tyres with
+// turning treads (two frames), the driver's helmet, tail lights, a shadow
+.var kartA = List().add(
     "........................",
     "........................",
     "........................",
     "..........aaaa..........",
     ".........abbbba.........",
     ".........abccba.........",
+    ".aaaa....aabbaa....aaaa.",
+    ".aaaa..aaabbbbaaa..aaaa.",
+    ".aaaa.abbbbbbbbbba.aaaa.",
+    "......abbbbbbbbbba......",
+    "....aaabbbbaaaabbbbaaa..",
+    "aaaaa.abbbaccabbba.aaaaa",
+    "aacaaabbbbbbbbbbbbaaacaa",
+    "aaaaaabccbbbbbbccbaaaaaa",
+    "aacaaaaaaaaaaaaaaaaaacaa",
+    "aaaaa..............aaaaa",
+    ".aaa................aaa.",
     "..aaaaaaaaaaaaaaaaaaaa..",
-    "..abbbbbbbbbbbbbbbbbba..",
-    "..aaaaaaabbbbbbaaaaaaa..",
-    ".aabbbbaabbccbbaabbbbaa.",
-    "abbbbbbaabccccbaabbbbbba",
-    "abccbbbaabbbbbbaabbbccba",
-    "abbbbbbaaaaaaaaaabbbbbba",
-    ".aaaaaa.cccccccc.aaaaaa.")
-.function kartWith(glow) {
-    .var l = List()
-    .for (var i=0; i<kartTop.size(); i++) .eval l.add(kartTop.get(i))
-    .eval l.add(glow, "........................", "........................")
-    .return l
-}
-.var kartA = kartWith("........c.c..c.c........")
-.var kartB = kartWith("........c..cc..c........")
-.eval kartA.lock()
-.eval kartB.lock()
+    "........................",
+    "........................",
+    "........................").lock()
+.var kartB = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "..........aaaa..........",
+    ".........abbbba.........",
+    ".........abccba.........",
+    ".aaaa....aabbaa....aaaa.",
+    ".aaaa..aaabbbbaaa..aaaa.",
+    ".aaaa.abbbbbbbbbba.aaaa.",
+    "......abbbbbbbbbba......",
+    "....aaabbbbaaaabbbbaaa..",
+    "aacaa.abbbaccabbba.aacaa",
+    "aaaaaabbbbbbbbbbbbaaaaaa",
+    "aacaaabccbbbbbbccbaaacaa",
+    "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "aacaa..............aacaa",
+    ".aaa................aaa.",
+    "..aaaaaaaaaaaaaaaaaaaa..",
+    "........................",
+    "........................",
+    "........................").lock()
 
 .function sprPix(rows, x, y) {
     .var ch = rows.get(y).charAt(x)

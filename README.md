@@ -1,7 +1,7 @@
 # Nebula Kart
 
 A pseudo-3D kart racer for the Commodore 64, written in 6502 assembly (Kick Assembler).
-Hover karts race across three alien worlds at 50 frames per second, with parallax skies,
+Karts race across three alien worlds at 50 frames per second, with parallax skies,
 hills, jumps, time gates and a sprite multiplexer for everything along the road.
 
 Nebula Kart has its own theme, characters and tracks. Classic arcade racers such as Buggy Boy
@@ -10,7 +10,7 @@ or levels.
 
 ![title and demo](docs/title.png)
 
-![the three tracks](docs/tracks.png)
+![racing](docs/race.png)
 
 ## Play it
 
@@ -74,7 +74,8 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
   - The curve pushes the kart outwards with about a third of full steering.
   - The camera follows the kart half way, so the kart moves across the screen.
 - **Sprites:**
-  - The kart is two unexpanded multicolour sprites: 48 x 12 pixels, low and wide.
+  - The kart is two unexpanded multicolour sprites (48 pixels wide), seen from behind: front tyres
+    high and small, big rear tyres with turning treads, the driver's helmet, tail lights and a shadow.
   - Rival karts come in five sizes (two sprites near, one far away). Roadside objects are
     never expanded.
 - **Sprite multiplexer** ([objects along the road](docs/roadside.png)):
