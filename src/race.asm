@@ -290,6 +290,12 @@
 .label oBot     = $b3
 .label oHxLo    = $b4
 .label oHxHi    = $b5
+.label oPose    = $b6           // opponent pose: 0 straight, 10 nose left, 20 nose right
+.label pTmp     = $b9
+.label pCur     = $ba           // the pose shown: one step towards the wanted pose per 4 renders
+.label pWait    = $bb
+.label PBUF     = $7f00         // the player's hard turns: left L/R, right L/R
+.label OPPTURN2 = $6f40         // 3 more turned opponent sprites, after the slope charset 0 codes
 .const STEERACC = 40            // steering: velocity change per tick
 .const STEERMAX = 448           // top sideways speed (1.75 px per tick)
 .const STEERDEC = 28            // velocity lost per tick without steering
@@ -871,6 +877,10 @@ initScreens: {
 }
 
 initRace: {
+        lda #2
+        sta pCur
+        lda #0
+        sta pWait
         jsr clearCells
         lda #0
         sta cellNext
@@ -3128,6 +3138,70 @@ tCol:   sta $d800+27
         rts
 }
 
+// the player's pose follows the sideways velocity: hard left, left,
+// straight, right, hard right; returns X = pose*2 + frame for pPtrL/pPtrR
+pTurn: {
+        lda pvLo
+        sta pTmp
+        lda pvHi
+        ldx #5
+!:      cmp #$80
+        ror
+        ror pTmp
+        dex
+        bne !-
+        ldx #2
+        lda pTmp                // v/32: -14..14
+        bmi neg
+        cmp #3
+        bcc set
+        inx
+        cmp #9
+        bcc set
+        inx
+        bne set
+neg:    cmp #$fe
+        bcs set
+        dex
+        cmp #$f8
+        bcs set
+        dex
+set:    lda pWait
+        beq !+
+        dec pWait
+        jmp show
+!:      cpx pCur
+        beq show
+        lda #4
+        sta pWait
+        bcs !+
+        dec pCur
+        jmp show
+!:      inc pCur
+show:   lda pCur
+        asl
+        ora anim
+        tax
+        rts
+}
+// per pose*2 + frame; the turned poses have no tread frame
+pPtrL:  .byte sp(PBUF), sp(PBUF), sp($5a40), sp($5a40), sp($5800), sp($59c0), sp($5b40), sp($5b40), sp(PBUF+128), sp(PBUF+128)
+pPtrR:  .byte sp(PBUF+64), sp(PBUF+64), sp($5a80), sp($5a80), sp($5840), sp($5a00), sp(OPPTURN2), sp(OPPTURN2), sp(PBUF+192), sp(PBUF+192)
+// opponent sprite pointers per pose*10 + frame*5 + size; R = EMPTYPTR when one sprite
+.function sp(a) { .return [a-$4000]/64 }
+oPtrL:  .byte sp($5800), sp($5880), sp($5900), sp($5940), sp($5980)
+        .byte sp($59c0), sp($5880), sp($5900), sp($5940), sp($5980)
+        .byte sp($5a40), sp($5ac0), sp($5900), sp($5940), sp($5980)
+        .byte sp($5a40), sp($5ac0), sp($5900), sp($5940), sp($5980)
+        .byte sp($5b40), sp(OPPTURN2+64), sp($5900), sp($5940), sp($5980)
+        .byte sp($5b40), sp(OPPTURN2+64), sp($5900), sp($5940), sp($5980)
+oPtrR:  .byte sp($5840), sp($58c0), EMPTYPTR, EMPTYPTR, EMPTYPTR
+        .byte sp($5a00), sp($58c0), EMPTYPTR, EMPTYPTR, EMPTYPTR
+        .byte sp($5a80), sp($5b00), EMPTYPTR, EMPTYPTR, EMPTYPTR
+        .byte sp($5a80), sp($5b00), EMPTYPTR, EMPTYPTR, EMPTYPTR
+        .byte sp(OPPTURN2), sp(OPPTURN2+128), EMPTYPTR, EMPTYPTR, EMPTYPTR
+        .byte sp(OPPTURN2), sp(OPPTURN2+128), EMPTYPTR, EMPTYPTR, EMPTYPTR
+
 drawSprites: {
         // sprite pointer area of the back screen
         lda #<[SCREEN0+$3f8]
@@ -3203,15 +3277,11 @@ drawSprites: {
 !:      tya
         sta shadow+20,x
         sta shadow+21,x
-        lda anim
-        beq !+
-        lda #7
-!:      clc
-        adc #SPRBASE
+        jsr pTurn
+        lda pPtrL,x
         ldy #0
         sta (dst),y
-        clc
-        adc #1
+        lda pPtrR,x
         iny
         sta (dst),y
         lda #3
@@ -3447,25 +3517,32 @@ rec:    pha
         lda oppColor,x
         sta uCL,y
         sta uCR,y
+        // pose from the screen position: on the left we see its right side
+        ldx #0
+        lda oHxHi
+        bne opL
+        lda oHxLo
+        cmp #120
+        bcs !+
+        ldx #20
+        bne opD
+!:      cmp #200
+        bcc opD
+opL:    ldx #10
+opD:    stx oPose
         ldx oLine
         lda kSize,x
-        tax
+        sta tmp2
         lda anim
         beq !+
-        lda #7
+        lda #5
 !:      clc
-        adc #SPRBASE
-        sta tmp2
-        clc
-        adc kOffL,x
-        sta uPL,y
-        lda kOffR,x
-        bmi !+
-        clc
         adc tmp2
-        sta uPR,y
-        jmp used
-!:      lda #EMPTYPTR
+        adc oPose
+        tax
+        lda oPtrL,x
+        sta uPL,y
+        lda oPtrR,x
         sta uPR,y
 used:   inc nUse
         jmp again
@@ -4237,6 +4314,183 @@ trackCurve:  .fill 128, 0
     .return L + R*16
 }
 objT:        .fill 128, 0
+// turned karts (nose left = the left side shows; R = mirrored), frames A/B
+.var kL1A = List().add(
+    "........................",
+    "........................",
+    "........................",
+    ".........aaaa...........",
+    "........abbbba..........",
+    "........abbcca..........",
+    "aaa.....aabbaa..aaaa....",
+    "aaa..aaabbbbbaaaaaaa....",
+    "aaaabbbbbbbbbbbbaaaa....",
+    "...abbbbbbbbbbbbbbba....",
+    "..aabbbbbbaaaabbbbaaa...",
+    "aaaaaaabbbaccabbbba.aaaa",
+    "acaaaabbbbbbbbbbbbbaaaca",
+    "aaaaaabbccbbbbbbccbaaaaa",
+    "acaaaaaaaaaaaaaaaaaaaaca",
+    "aaaaaa.............aaaaa",
+    ".aaaa...............aaa.",
+    "..aaaaaaaaaaaaaaaaaaaaa.",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kL1B = List().add(
+    "........................",
+    "........................",
+    "........................",
+    ".........aaaa...........",
+    "........abbbba..........",
+    "........abbcca..........",
+    "aaa.....aabbaa..aaaa....",
+    "aaa..aaabbbbbaaaaaaa....",
+    "aaaabbbbbbbbbbbbaaaa....",
+    "...abbbbbbbbbbbbbbba....",
+    "..aabbbbbbaaaabbbbaaa...",
+    "acaaaaabbbaccabbbba.aaca",
+    "aaaaaabbbbbbbbbbbbbaaaaa",
+    "acaaaabbccbbbbbbccbaaaca",
+    "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "acaaaa.............aaaca",
+    ".aaaa...............aaa.",
+    "..aaaaaaaaaaaaaaaaaaaaa.",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kL2A = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "........aaaa............",
+    ".......abbbba...........",
+    ".......abbcca...........",
+    "......aabbaa.aaaa.......",
+    "...aaaabbbbbaaaaaa......",
+    "..abbbbbbbbbbbaaaa......",
+    "..abbbbbbbbbbbbbbbba....",
+    ".aabbbbbbbbaaaabbbbaaa..",
+    "aaaaaaabbbbbaccabbbaaaa.",
+    "acacaaabbbbbbbbbbbbbaaca",
+    "aaaaaaabbbccbbbbbbccbaaa",
+    "acacaaaaaaaaaaaaaaaaaaca",
+    "aaaaaaa.............aaaa",
+    ".aaaaa..............aaa.",
+    "..aaaaaaaaaaaaaaaaaaaaa.",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kL2B = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "........aaaa............",
+    ".......abbbba...........",
+    ".......abbcca...........",
+    "......aabbaa.aaaa.......",
+    "...aaaabbbbbaaaaaa......",
+    "..abbbbbbbbbbbaaaa......",
+    "..abbbbbbbbbbbbbbbba....",
+    ".aabbbbbbbbaaaabbbbaaa..",
+    "acacaaabbbbbaccabbbaaac.",
+    "aaaaaaabbbbbbbbbbbbbaaaa",
+    "acacaaabbbccbbbbbbccbaca",
+    "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "acacaaa.............aaca",
+    ".aaaaa..............aaa.",
+    "..aaaaaaaaaaaaaaaaaaaaa.",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kR1A = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "...........aaaa.........",
+    "..........abbbba........",
+    "..........accbba........",
+    "....aaaa..aabbaa.....aaa",
+    "....aaaaaaabbbbbaaa..aaa",
+    "....aaaabbbbbbbbbbbbaaaa",
+    "....abbbbbbbbbbbbbbba...",
+    "...aaabbbbaaaabbbbbbaa..",
+    "aaaa.abbbbaccabbbaaaaaaa",
+    "acaaabbbbbbbbbbbbbaaaaca",
+    "aaaaabccbbbbbbccbbaaaaaa",
+    "acaaaaaaaaaaaaaaaaaaaaca",
+    "aaaaa.............aaaaaa",
+    ".aaa...............aaaa.",
+    ".aaaaaaaaaaaaaaaaaaaaa..",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kR1B = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "...........aaaa.........",
+    "..........abbbba........",
+    "..........accbba........",
+    "....aaaa..aabbaa.....aaa",
+    "....aaaaaaabbbbbaaa..aaa",
+    "....aaaabbbbbbbbbbbbaaaa",
+    "....abbbbbbbbbbbbbbba...",
+    "...aaabbbbaaaabbbbbbaa..",
+    "acaa.abbbbaccabbbaaaaaca",
+    "aaaaabbbbbbbbbbbbbaaaaaa",
+    "acaaabccbbbbbbccbbaaaaca",
+    "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "acaaa.............aaaaca",
+    ".aaa...............aaaa.",
+    ".aaaaaaaaaaaaaaaaaaaaa..",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kR2A = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "............aaaa........",
+    "...........abbbba.......",
+    "...........accbba.......",
+    ".......aaaa.aabbaa......",
+    "......aaaaaabbbbbaaaa...",
+    "......aaaabbbbbbbbbbba..",
+    "....abbbbbbbbbbbbbbbba..",
+    "..aaabbbbaaaabbbbbbbbaa.",
+    ".aaaabbbaccabbbbbaaaaaaa",
+    "acaabbbbbbbbbbbbbaaacaca",
+    "aaabccbbbbbbccbbbaaaaaaa",
+    "acaaaaaaaaaaaaaaaaaacaca",
+    "aaaa.............aaaaaaa",
+    ".aaa..............aaaaa.",
+    ".aaaaaaaaaaaaaaaaaaaaa..",
+    "........................",
+    "........................",
+    "........................").lock()
+.var kR2B = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "............aaaa........",
+    "...........abbbba.......",
+    "...........accbba.......",
+    ".......aaaa.aabbaa......",
+    "......aaaaaabbbbbaaaa...",
+    "......aaaabbbbbbbbbbba..",
+    "....abbbbbbbbbbbbbbbba..",
+    "..aaabbbbaaaabbbbbbbbaa.",
+    ".caaabbbaccabbbbbaaacaca",
+    "aaaabbbbbbbbbbbbbaaaaaaa",
+    "acabccbbbbbbccbbbaaacaca",
+    "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "acaa.............aaacaca",
+    ".aaa..............aaaaa.",
+    ".aaaaaaaaaaaaaaaaaaaaa..",
+    "........................",
+    "........................",
+    "........................").lock()
 
 *=$c000 "Big tables"
 curveShift:
@@ -4492,18 +4746,25 @@ starMap:     .fill 768, STARMAP.get(i)
     .byte 0
 }
 
-// per glow frame: full L/R, 3/4 L/R, 1/2, 0.35, 0.22 (7 sprites)
+
+// frame A: full L/R, 3/4 L/R, 1/2, 0.35, 0.22; frame B: full L/R (treads turn);
+// opponents turned: nose left full L/R, 3/4 L/R; nose right full L (rest at OPPTURN2)
 *=SPRITES "Sprites"
-.for (var a=0; a<2; a++) {
-    .var k = a == 0 ? kartA : kartB
-    emitKart(k, 1.0, 24, 0)
-    emitKart(k, 1.0, 24, 12)
-    emitKart(k, 0.75, 24, 0)
-    emitKart(k, 0.75, 24, 12)
-    emitKart(k, 0.5, 12, 0)
-    emitKart(k, 0.35, 12, 0)
-    emitKart(k, 0.22, 12, 0)
-}
+    emitKart(kartA, 1.0, 24, 0)
+    emitKart(kartA, 1.0, 24, 12)
+    emitKart(kartA, 0.75, 24, 0)
+    emitKart(kartA, 0.75, 24, 12)
+    emitKart(kartA, 0.5, 12, 0)
+    emitKart(kartA, 0.35, 12, 0)
+    emitKart(kartA, 0.22, 12, 0)
+    emitKart(kartB, 1.0, 24, 0)
+    emitKart(kartB, 1.0, 24, 12)
+    emitKart(kL1A, 1.0, 24, 0)
+    emitKart(kL1A, 1.0, 24, 12)
+    emitKart(kL1A, 0.75, 24, 0)
+    emitKart(kL1A, 0.75, 24, 12)
+    emitKart(kR1A, 1.0, 24, 0)
+.assert "kart sprites end at the empty sprite", *, EMPTYSPR
 
 // ---------------------------------------------------------------------
 //  Roadside objects (same colour keys: a black, b own colour, c yellow)
@@ -4852,11 +5113,22 @@ emitSprite(oShadow, 1.0)
     }
     .eval SL_SUBOFS.add(SL_RECOFS.size())
     .for (var b=0; b<3; b++) .print "slope charset " + b + ": " + nextCode.get(b) + " codes"
+    .if (nextCode.get(0) > [OPPTURN2-SLOPECS0]/8) .error "slope charset 0 runs into the kart sprites"
+    .if (nextCode.get(2) > [PBUF-SLOPECS2]/8) .error "slope charset 2 runs into the player's sprites"
     .print "slope records: " + SL_RECOFS.size() + ", pool " + SL_POOL.size() + " bytes"
 }
 
 *=SLOPECS0 "Slope charsets"
-             .fill 3*2048, SL_CS.get(i)
+             .fill OPPTURN2-SLOPECS0, SL_CS.get(i)
+    emitKart(kR1A, 1.0, 24, 12)
+    emitKart(kR1A, 0.75, 24, 0)
+    emitKart(kR1A, 0.75, 24, 12)
+             .fill 2048, SL_CS.get(2048+i)
+             .fill PBUF-SLOPECS2, SL_CS.get(4096+i)
+    emitKart(kL2A, 1.0, 24, 0)          // PBUF: the player's hard turns
+    emitKart(kL2A, 1.0, 24, 12)
+    emitKart(kR2A, 1.0, 24, 0)
+    emitKart(kR2A, 1.0, 24, 12)
 
 *=$8000 "Slope tables"
 rowWT:       .fill 13, rowW(i)

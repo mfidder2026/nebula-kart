@@ -76,8 +76,13 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
 - **Sprites:**
   - The kart is two unexpanded multicolour sprites (48 pixels wide), seen from behind: front tyres
     high and small, big rear tyres with turning treads, the driver's helmet, tail lights and a shadow.
-  - Rival karts come in five sizes (two sprites near, one far away). Roadside objects are
-    never expanded.
+  - The kart turns with you: when you steer, it shows its side in five poses (hard left, left,
+    straight, right, hard right), following the sideways velocity.
+  - Rival karts come in five sizes (two sprites near, one far away). Near rivals turn too: on
+    the left of the screen you see their right side, on the right their left side. Roadside
+    objects are never expanded.
+  - All poses sit in the video bank, partly in the unused codes at the end of two slope
+    character sets, so a pose change only changes a sprite pointer.
 - **Sprite multiplexer** ([objects along the road](docs/roadside.png)):
   - Sprites 4-7 form two slots of a left/right pair. They are reused further down the screen
     for the rival karts, roadside objects, energy cells, pads, rocks, gates and the jump shadow.
