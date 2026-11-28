@@ -438,6 +438,10 @@ initGame: {
         sta score
         sta score+1
         sta trackNo
+        .for (var k=0; k<4; k++) {
+            sta kState+32*k+SW_SCORE
+            sta kState+32*k+SW_SCORE+1
+        }
         jmp setupTrack
 }
 
@@ -502,6 +506,8 @@ raceStart: {
         sta finT
         sta demoLo
         sta demoHi
+        lda #$80
+        sta isLocal
         lda gameMode
         bne !+
         lda #60
@@ -509,9 +515,7 @@ raceStart: {
         ldx #M_DEMO
         lda #0
         jmp showMsg
-!:      lda #1                  // a real game: the player drives
-        sta manual
-        lda #200
+!:      lda #200
         sta cntT
         lda trackNo
         clc
@@ -541,7 +545,11 @@ flow: {
         bne !+
         inc demoHi
 !:      lda demoHi
+#if TEST4
+        cmp #$ff                // test: the demo races to the finish
+#else
         cmp #>[50*45]
+#endif
         bcc game
         lda #1
         sta quitReq
@@ -585,35 +593,12 @@ beep:   lda #0
 skip:   sec
         rts
 
-        // finished: the time left becomes points, then the next track
-finish: lda timeS
-        beq fwait
-        lda tickCnt
-        and #1
-        bne fdrive
-        php
-        sei
-        sed
-        lda timeS
-        sec
-        sbc #1
-        sta timeS
-        lda score
-        clc
-        adc #$10                // 100 points per second
-        sta score
-        lda score+1
-        adc #0
-        sta score+1
-        cld
-        plp
-        lda #SFX_BLIP
-        jsr sfxStart
-fdrive: clc                     // the kart drives on by itself
-        rts
-fwait:  dec finT
+        // everyone is done (tick: the karts count their time into points)
+finish: dec finT
         bne fdrive
         jmp nextTrack
+fdrive: clc                     // the karts drive on by themselves
+        rts
 
 ending: dec finT
         bne fdrive
@@ -625,7 +610,7 @@ ending: dec finT
 
 // a lap done: LAP 2, FINAL LAP, the finish
 lapDone: {
-        lda raceState
+        lda rs
         cmp #1
         bne done
         lda lap
@@ -642,9 +627,7 @@ lapDone: {
 !:      cmp #3
         bne done
         lda #2
-        sta raceState
-        lda #120
-        sta finT
+        sta rs
         jsr calcPos
         sta posFin
         tax
@@ -752,7 +735,10 @@ behind: dex
 
 // message X in the HUD (row 1, columns 0-21) for A ticks (0 = until the next)
 showMsg: {
-        sta msgT
+        bit isLocal             // another C64's kart: not on this screen
+        bmi !+
+        rts
+!:      sta msgT
         lda msgLo,x
         sta recP
         lda msgHi,x

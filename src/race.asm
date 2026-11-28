@@ -299,6 +299,30 @@
 .label pTmp     = $b9
 .label pCur     = $ba           // the pose shown: one step towards the wanted pose per 4 renders
 .label pWait    = $bb
+.label kIdx     = $bc           // the kart being ticked (0-3)
+.label kBit     = $bd           // per kart: 1 << kart (cellGot bits)
+.label isLocal  = $be           // $80: the kart on this C64 (sounds, messages); 0: another
+.label local    = $bf           // this C64's kart
+.label rs       = $c0           // per kart: 1 racing, 2 finished, 3 time up
+.label myCol    = $c1           // colour of this C64's kart
+.label nHum     = $c2           // karts driven by people (or the demo's autopilot)
+.label doneCnt  = $c3
+.label netMode  = $c4           // 0: one C64; else a network session
+.label kNext    = $c5
+.label zpOwner  = $c6           // the kart whose state is in the zero page
+// the kart table (all four karts; z of a kart = its camera z + CAMOFS)
+.label kZf      = $cec0
+.label kZl      = $cec4
+.label kZh      = $cec8
+.label kX       = $cecc
+.label kLap     = $ced0
+.label kSpL     = $ced4
+.label kSpH     = $ced8
+.label kHum     = $cedc         // 1: a person's kart (physics), 0: the computer's
+.label kIn      = $cee0         // input per kart for this tick (joy bits, active high)
+.label oCol     = $cee4         // colours of the three karts in the view
+.label kState   = $cf00         // per kart 32 bytes: the zero page below while it is not ticked
+
 .label PBUF     = $7f00         // the player's hard turns: left L/R, right L/R
 .label OPPTURN2 = $6f40         // 3 more turned opponent sprites, after the slope charset 0 codes
 .const STEERACC = 40            // steering: velocity change per tick
@@ -386,6 +410,7 @@ start:
         sta gameMode
         sta quitReq
         jsr initHigh
+        jsr initSeats
         jmp title
 
 // --- from the title or the demo into a race (gameMode and the track are set)
@@ -886,13 +911,81 @@ initRace: {
         sta pCur
         lda #0
         sta pWait
-        jsr clearCells
+        sta borderC
+        ldx #127
+!:      sta cellGot,x
+        dex
+        bpl !-
+        // the kart table: the grid, the computer's speeds (faster on later tracks)
+        ldx #3
+!:      lda #0
+        sta kZf,x
+        sta kZh,x
+        sta kLap,x
+        lda gridCam,x
+        clc
+        adc #CAMOFS
+        sta kZl,x
+        lda gridX,x
+        sta kX,x
+        lda trackNo
+        asl
+        asl
+        asl
+        asl
+        asl
+        clc
+        adc aiSpL,x
+        sta kSpL,x
+        lda aiSpH,x
+        adc #0
+        sta kSpH,x
+        dex
+        bpl !-
+        // the people's karts (the local one's state is in the zero page)
+        lda local
+        sta kIdx
+        jsr swapOut
+        ldx #3
+ik:     stx kNext
+        lda kHum,x
+        beq !+
+        stx kIdx
+        jsr swapIn
+        jsr initKart
+        jsr swapOut
+!:      ldx kNext
+        dex
+        bpl ik
+        lda local
+        sta kIdx
+        sta zpOwner
+        tax
+        lda kColT,x
+        sta myCol
+        jsr swapIn
+        jsr viewLocal
+        jmp raceStart           // countdown and the track's name
+}
+
+// one kart on the grid (kart kIdx), in the zero page
+initKart: {
+        ldx kIdx
+        lda bitT,x
+        sta kBit
+        lda gridCam,x
+        sta zLo
+        lda gridX,x
+        sta pxHi
+        lda gameMode
+        sta manual
+        lda #1
+        sta rs
         lda #0
-        sta cellNext
+        sta posFin
         sta combo
         sta crashT
         sta boostT
-        sta borderC
         sta jumpT
         sta overT
         sta gateFl
@@ -904,41 +997,16 @@ initRace: {
         sta timeF
         lda #0
         sta zFr
-        sta zLo
         sta zHi
         sta lap
         sta spdLo
         sta spdHi
         sta pxLo
-        sta pxHi
         sta pvLo
         sta pvHi
         sta curve
         sta curveTk
-        ldx #2
-!:      lda oppStartZ,x
-        sta oZl,x
-        lda #0
-        sta oZh,x
-        sta oZf,x
-        sta oLap,x
-        lda trackNo             // later tracks: faster opponents
-        asl
-        asl
-        asl
-        asl
-        asl
-        clc
-        adc oppSpL,x
-        sta oSpL,x
-        lda oppSpH,x
-        adc #0
-        sta oSpH,x
-        lda oppOx,x
-        sta oOx,x
-        dex
-        bpl !-
-        jmp raceStart           // countdown and the track's name
+        rts
 }
 
 // =====================================================================
@@ -949,16 +1017,124 @@ tick: {
         jsr flow                // countdown, finish, demo: C set = no race tick
         bcc !+
         rts
-!:      lda $dc00
+!:      lda $dc00               // inputs (a network game: every player's)
         eor #$ff
         and #$1f
+        ldx local
+        sta kIn,x
+        jsr aiMove
+        lda #0
+        sta doneCnt
+        // the people's karts in the same order on every C64 (kart 0 first)
+        ldx #0
+kl:     stx kNext
+        lda kHum,x
+        beq kn
+        stx kIdx
+        lda #0
+        cpx local
+        bne !+
+        lda #$80
+!:      sta isLocal
+        jsr kartRun
+kn:     ldx kNext
+        inx
+        cpx #4
+        bne kl
+        lda local               // the local kart back into the zero page
+        jsr ownZp
+        lda #$80
+        sta isLocal
+        // the race is over when every person's kart is done
+        lda raceState
+        cmp #1
+        bne !+
+        lda doneCnt
+        cmp nHum
+        bcc !+
+        lda #2
+        sta raceState
+        lda #120
+        sta finT
+!:      jmp viewLocal
+}
+
+// kart A's state into the zero page (the one there now back to kState)
+ownZp: {
+        cmp zpOwner
+        beq !+
+        pha
+        lda zpOwner
+        sta kIdx
+        jsr swapOut
+        pla
+        sta kIdx
+        sta zpOwner
+        jmp swapIn
+!:      sta kIdx
+        rts
+}
+
+// one person's kart: into the zero page, tick it, into the kart table
+kartRun: {
+        lda kIdx
+        jsr ownZp
+        jsr buildView
+        ldx kIdx
+        lda kIn,x
         sta joy
+        jsr kTick
+        jsr kWrite
+        lda rs                  // done: finished (time counted) or out of time
+        cmp #3
+        beq out
+        cmp #2
+        bne sw
+        lda timeS
+        bne sw
+        inc doneCnt
+        jmp sw
+out:    lda netMode
+        beq sw
+        inc doneCnt
+sw:     rts
+}
+
+kTick: {
+        // finished: the time left becomes points (100 per second)
+        lda rs
+        cmp #2
+        bne kt1
+        lda timeS
+        beq kt1
+        lda tickCnt
+        and #1
+        bne kt1
+        php
+        sei
+        sed
+        lda timeS
+        sec
+        sbc #1
+        sta timeS
+        lda score
+        clc
+        adc #$10
+        sta score
+        lda score+1
+        adc #0
+        sta score+1
+        cld
+        plp
+        lda #SFX_BLIP
+        jsr sfxStart
+kt1:    lda joy
         beq noIn
         lda #1
         sta manual
 noIn:   lda gameMode            // the demo and a finished race drive themselves
         beq auto
-        lda raceState
+        lda rs
         cmp #2
         bcs auto
         lda manual
@@ -975,7 +1151,9 @@ haveJoy:
         beq tRun
         dec overT
         bne !+
-        lda #1                  // TIME UP over: back to the title
+        lda netMode             // TIME UP over: back to the title (one C64)
+        bne tOk
+        lda #1
         sta quitReq
         rts
 !:      lda overT
@@ -987,8 +1165,12 @@ haveJoy:
 !:      lda #$02                // brake, nothing else
         sta joy
         jmp tOk
-tRun:   lda raceState          // the clock only runs while racing
-        cmp #1
+tRun:   lda rs                  // the clock only runs while racing
+        cmp #3
+        bne !+
+        lda #$02                // out of time: brake
+        sta joy
+!:      cmp #1
         bne tOk
         dec timeF
         bne tOk
@@ -1008,7 +1190,7 @@ tRun:   lda raceState          // the clock only runs while racing
         lda #OVERT
         sta overT
         lda #3
-        sta raceState
+        sta rs
         ldx #M_TIMEUP
         lda #0
         jsr showMsg
@@ -1301,22 +1483,7 @@ cDone:
 hopDone:
         // --- opponents
         ldx #2
-oLoop:  lda oZf,x
-        clc
-        adc oSpL,x
-        sta oZf,x
-        lda oZl,x
-        adc oSpH,x
-        sta oZl,x
-        bcc !+
-        inc oZh,x
-!:      lda oZh,x
-        cmp #$20
-        bcc !+
-        and #$1f
-        sta oZh,x
-        inc oLap,x
-!:      // D = (oz - camz) & $1fff
+oLoop:  // D = (oz - camz) & $1fff
         lda oZl,x
         sec
         sbc zLo
@@ -1370,6 +1537,154 @@ noHit:  dex
         jmp oLoop
 !:
         jmp objHit
+}
+
+// the computer's karts drive on at their own speed
+aiMove: {
+        ldx #3
+am:     lda kHum,x
+        bne an
+        lda kZf,x
+        clc
+        adc kSpL,x
+        sta kZf,x
+        lda kZl,x
+        adc kSpH,x
+        sta kZl,x
+        bcc an
+        inc kZh,x
+        lda kZh,x
+        cmp #$20
+        bcc an
+        and #$1f
+        sta kZh,x
+        inc kLap,x
+an:     dex
+        bpl am
+        rts
+}
+
+// the kart in the zero page back into the kart table
+kWrite: {
+        ldx kIdx
+        lda zFr
+        sta kZf,x
+        lda zLo
+        clc
+        adc #CAMOFS
+        sta kZl,x
+        lda zHi
+        adc #0
+        ldy lap
+        cmp #$20
+        bcc !+
+        and #$1f
+        iny
+!:      sta kZh,x
+        tya
+        sta kLap,x
+        lda pxHi
+        sta kX,x
+        lda spdLo
+        sta kSpL,x
+        lda spdHi
+        sta kSpH,x
+        rts
+}
+
+// the opponents' arrays: the other three karts, seen from kart kIdx
+buildView: {
+        ldy #0
+        ldx #0
+bv:     cpx kIdx
+        beq bn
+        lda kZf,x
+        sta oZf,y
+        lda kZl,x
+        sta oZl,y
+        lda kZh,x
+        sta oZh,y
+        lda kLap,x
+        sta oLap,y
+        lda kX,x
+        sta oOx,y
+        lda kSpL,x
+        sta oSpL,y
+        lda kSpH,x
+        sta oSpH,y
+        lda kColT,x
+        sta oCol,y
+        iny
+bn:     inx
+        cpx #4
+        bne bv
+        rts
+}
+viewLocal: {
+        lda local
+        sta kIdx
+        jsr buildView
+        jmp oppDist
+}
+
+// the zero page state of a kart <-> kState
+.var SWAPV = List().add(curve, pxLo, pxHi, spdLo, spdHi, zFr, zLo, zHi, lap, manual,
+    skyLo, skyHi, curveTk, crashT, score, score+1, cellNext, combo, maxSpd, boostT,
+    jumpT, timeS, timeF, overT, gateFl, hopT, lastStep, pvLo, pvHi, posFin, kBit, rs)
+.const SW_SCORE = 14
+.if (SWAPV.size() > 32) .error "kart state too large"
+swapIn: {
+        lda kIdx
+        asl
+        asl
+        asl
+        asl
+        asl
+        tax
+        .for (var i=0; i<SWAPV.size(); i++) {
+            lda kState+i,x
+            sta SWAPV.get(i)
+        }
+        rts
+}
+swapOut: {
+        lda kIdx
+        asl
+        asl
+        asl
+        asl
+        asl
+        tax
+        .for (var i=0; i<SWAPV.size(); i++) {
+            lda SWAPV.get(i)
+            sta kState+i,x
+        }
+        rts
+}
+
+// one C64, kart 0 is the player's (the network game sets these from the handoff)
+initSeats: {
+        lda #0
+        sta local
+        sta zpOwner
+        sta netMode
+        ldx #3
+!:      sta kHum,x
+        dex
+        bpl !-
+        lda #1
+        sta kHum
+        sta nHum
+#if TEST4
+        sta kHum+1              // test: four karts with full physics
+        sta kHum+2
+        sta kHum+3
+        lda #4
+        sta nHum
+#endif
+        lda #$80
+        sta isLocal
+        rts
 }
 
 // opponents' distance from the camera (also before the start)
@@ -1488,8 +1803,10 @@ cell:   lda curT
         bne notGate
         // time gate: more time (max 99), once per lap
         lda cellGot,x
+        and kBit
         bne gDone
-        lda #1
+        lda cellGot,x
+        ora kBit
         sta cellGot,x
         lda overT
         bne gDone
@@ -1556,6 +1873,7 @@ rock:   lda crashT
         sta spdHi
         rts
 isCell: lda cellGot,x
+        and kBit
         beq !+
         rts
 !:
@@ -1576,7 +1894,8 @@ isCell: lda cellGot,x
         bcc !+
         rts
 !:
-        lda #1
+        lda cellGot,x
+        ora kBit
         sta cellGot,x
         lda #$01                // 10 points
         jsr addScore
@@ -1633,10 +1952,15 @@ addScore: {
         rts
 }
 
+// this kart's cells and gates come back (a new lap)
 clearCells: {
+        lda kBit
+        eor #$ff
+        sta tmp
         ldx #127
-        lda #0
-!:      sta cellGot,x
+!:      lda cellGot,x
+        and tmp
+        sta cellGot,x
         dex
         bpl !-
         rts
@@ -1688,6 +2012,7 @@ ac:     lda tHi
         cmp #12
         beq !+
         lda cellGot,x
+        and kBit
         bne !+
         lda objT,x
         lsr
@@ -1868,7 +2193,10 @@ off:    lda sfxW
 
 // A = effect number
 sfxStart: {
-        asl
+        bit isLocal             // another C64's kart: no sound here
+        bmi !+
+        rts
+!:      asl
         asl
         tax
         lda sfxTab,x
@@ -3333,7 +3661,7 @@ drawSprites: {
         sbc hopH,y
         sta shadow+1,x
         sta shadow+3,x
-        ldy #14                 // light blue; red flashes after a crash, white in a boost
+        ldy myCol               // own colour; red flashes after a crash, white in a boost
         lda crashT
         and #4
         beq !+
@@ -3582,7 +3910,7 @@ rec:    pha
 !:      lda tmp2
         sta uMsb,y
         ldx oIdx
-        lda oppColor,x
+        lda oCol,x
         sta uCL,y
         sta uCR,y
         // pose from the screen position: on the left we see its right side
@@ -3708,7 +4036,8 @@ step:
         bcc !+
         cmp #12
         beq !+
-        lda cellGot,x           // energy cell already taken
+        lda cellGot,x           // energy cell already taken (by this C64's kart)
+        and kBit
         beq !+
         jmp nextStep
 !:      // road line from the distance
@@ -4182,6 +4511,13 @@ rowLo:       .fill 25, <[SCREEN0+i*40]
 rowHi:       .fill 25, >[SCREEN0+i*40]
 
 // opponents: ZEK-9, VARA, GLORB
+// per kart: grid (camera z, x), the computer's speed, colour, cell bit
+gridCam:     .byte 0, 60, 120, 170
+gridX:       .byte 0, [-30 & $ff], 26, [-6 & $ff]
+aiSpL:       .byte $20, $30, $60, $90
+aiSpH:       .byte 4, 4, 4, 4
+kColT:       .byte 14, 13, 4, 3
+bitT:        .byte 1, 2, 4, 8
 oppStartZ:   .byte CAMOFS+60, CAMOFS+120, CAMOFS+170
 oppSpL:      .byte $30, $60, $90
 oppSpH:      .byte 4, 4, 4
