@@ -495,6 +495,7 @@ setDunes: {
 
 // end of initRace: countdown and the track's name
 raceStart: {
+        jsr oppDist             // the opponents on the grid
         jsr vdcTrack            // C128: the map of this track on the 80 columns
         lda #0
         sta raceState
@@ -808,9 +809,9 @@ msgHi:       .fill 17, >[msgs+22*i]
 
 // ---------------------------------------------------------------------
 //  Colour themes: fix21, fix22, fix23 (8 each), stripes A/B (ground,
-//  road, rumble), far land behind a crest, dune colour RAM
+//  road, rumble: flat ground and road, only the rumble alternates), far land behind a crest, dune colour RAM
 // ---------------------------------------------------------------------
-stCol:       .byte 9, 11, 2, 8, 12, 1
+stCol:       .byte 8, 12, 2, 8, 12, 1
 farCol:      .byte 9
 duneCol:     .byte 15
 themes:
@@ -818,17 +819,17 @@ themes:
     .byte 6, 4, 10, 11, 9, 8, 8, 8
     .byte 11, 11, 11, 11, 11, 12, 12, 12
     .byte 9, 9, 9, 8, 8, 10, 10, 10
-    .byte 9, 11, 2, 8, 12, 1, 9, 15
+    .byte 8, 12, 2, 8, 12, 1, 9, 15
 // ice ridge: deep blue to cyan, white peaks, ice blue mesas, snow
     .byte 6, 14, 3, 1, 14, 1, 1, 1
     .byte 1, 1, 1, 1, 1, 12, 12, 12
     .byte 9, 9, 9, 14, 14, 14, 14, 14
-    .byte 15, 11, 6, 1, 12, 14, 15, 9
+    .byte 1, 12, 6, 1, 12, 14, 15, 9
 // lava rift: smoke brown to red glow, dark peaks, black rocks, lava
     .byte 9, 2, 8, 11, 0, 9, 9, 9
     .byte 11, 11, 11, 11, 11, 12, 12, 12
     .byte 9, 9, 9, 0, 0, 7, 7, 7
-    .byte 2, 11, 8, 9, 12, 7, 2, 10
+    .byte 9, 12, 2, 9, 12, 7, 2, 10
 thmLo:       .fill 3, <[themes+32*i]
 thmHi:       .fill 3, >[themes+32*i]
 

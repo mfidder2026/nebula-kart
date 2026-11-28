@@ -68,9 +68,20 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
   - Mountains, mesas and dunes each have their own fine horizontal scroll (`$d016`), set by the
     raster interrupt at the end of the line above each strip.
   - The layers move at ratios 1:2:8, in curves and when you steer.
+- **Handling** (after studying Pitstop II, see [docs/pitstop2-study.md](docs/pitstop2-study.md)):
+  - Steering builds up a sideways velocity; reversing is twice as quick, and without steering
+    it dies down.
+  - The curve pushes the kart outwards with about a third of full steering.
+  - The camera follows the kart half way, so the kart moves across the screen.
+- **Sprites:**
+  - The kart is two unexpanded multicolour sprites: 48 x 12 pixels, low and wide.
+  - Rival karts come in five sizes (two sprites near, one far away). Roadside objects are
+    never expanded.
 - **Sprite multiplexer** ([objects along the road](docs/roadside.png)):
   - Sprites 4-7 form two slots of a left/right pair. They are reused further down the screen
-    for roadside objects, energy cells, pads, rocks, gates and the jump shadow.
+    for the rival karts, roadside objects, energy cells, pads, rocks, gates and the jump shadow.
+  - Rival karts come first: an object only takes the second slot when that leaves room for the
+    next rival.
   - The interrupt works through a sorted list of reload lines between the colour changes.
 - **Deterministic game logic:**
   - The game runs as a fixed tick in the main loop, and the interrupt only displays.

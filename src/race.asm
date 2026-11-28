@@ -275,6 +275,24 @@
 .label vp       = $a3           // 2, VDC text pointer
 .label vm       = $a5           // 2, VDC map: low bytes
 .label vm2      = $a7           // 2, VDC map: high bytes
+.label camX     = $a9           // camera's sideways position: half the kart's
+.label kOff     = $aa           // the kart on screen: (px - camX) * 2
+.label kxLo     = $ab           // the kart's left sprite x (9 bits)
+.label kxHi     = $ac
+.label pvLo     = $ad           // sideways velocity (1/256 px per tick, signed)
+.label pvHi     = $ae
+.label oppNext  = $af           // drawObjects: next opponent (nearest first)
+.label oLine    = $b0
+.label oIdx     = $b1
+.label oTop     = $b2
+.label oBot     = $b3
+.label oHxLo    = $b4
+.label oHxHi    = $b5
+.const STEERACC = 40            // steering: velocity change per tick
+.const STEERMAX = 448           // top sideways speed (1.75 px per tick)
+.const STEERDEC = 28            // velocity lost per tick without steering
+.const KARTY    = HORIZON+100-21 // the player's sprites
+.const MUXGAP   = 9             // lines between two uses of a slot
 .const VSTAGEA = $5000
 .const VSTAGEB = $6000
 .const VHIGHA  = $e000
@@ -866,6 +884,8 @@ initRace: {
         sta spdHi
         sta pxLo
         sta pxHi
+        sta pvLo
+        sta pvHi
         sta curve
         sta curveTk
         ldx #2
@@ -1049,27 +1069,83 @@ spdOk:
         jsr slowDown
 onRoad:
         // --- steering (needs some speed)
+        // steering builds up a sideways velocity (reversing is twice as
+        // quick); without steering it dies down; it moves the kart while
+        // the kart moves
         lda spdHi
-        beq noSteer
+        beq vFree
         lda joy
+        and #$0c
+        beq vFree
         and #$04
-        beq !+
-        lda pxLo
+        beq vRight
+        lda pvHi
+        bmi !+
+        jsr vSub
+!:      jsr vSub
+        jmp vClamp
+vRight: lda pvHi
+        bpl !+
+        jsr vAdd
+!:      jsr vAdd
+        jmp vClamp
+vFree:  lda pvHi
+        bmi vNeg
+        ora pvLo
+        beq vDone
+        lda pvLo
         sec
-        sbc #$80
-        sta pxLo
-        lda pxHi
-        sbc #1
-        sta pxHi
-!:      lda joy
-        and #$08
+        sbc #STEERDEC
+        sta pvLo
+        lda pvHi
+        sbc #0
+        sta pvHi
+        bpl vDone
+        jmp vZero
+vNeg:   lda pvLo
+        clc
+        adc #STEERDEC
+        sta pvLo
+        lda pvHi
+        adc #0
+        sta pvHi
+        bmi vDone
+vZero:  lda #0
+        sta pvLo
+        sta pvHi
+        jmp vDone
+vClamp: lda pvHi
+        bmi vcn
+        cmp #>STEERMAX
+        bcc vDone
+        bne vMax
+        lda pvLo
+        cmp #<STEERMAX
+        bcc vDone
+vMax:   lda #<STEERMAX
+        sta pvLo
+        lda #>STEERMAX
+        sta pvHi
+        jmp vDone
+vcn:    cmp #>[-STEERMAX & $ffff]
+        bcc vMin
+        bne vDone
+        lda pvLo
+        cmp #<[-STEERMAX & $ffff]
+        bcs vDone
+vMin:   lda #<[-STEERMAX & $ffff]
+        sta pvLo
+        lda #>[-STEERMAX & $ffff]
+        sta pvHi
+vDone:  lda spdHi
+        ora spdLo
         beq noSteer
         lda pxLo
         clc
-        adc #$80
+        adc pvLo
         sta pxLo
         lda pxHi
-        adc #1
+        adc pvHi
         sta pxHi
 noSteer:
         // --- t = curve * speedHi (signed, +-80)
@@ -1094,9 +1170,7 @@ tDone:  sta tLo
         lda skyHi
         adc tHi
         sta skyHi
-        // centrifugal: px -= t*4 (in 1/256 px)
-        asl tLo
-        rol tHi
+        // centrifugal: px -= t*2 (in 1/256 px): about a third of full steering
         asl tLo
         rol tHi
         lda pxLo
@@ -1269,6 +1343,43 @@ noHit:  dex
         jmp oLoop
 !:
         jmp objHit
+}
+
+// opponents' distance from the camera (also before the start)
+oppDist: {
+        ldx #2
+!:      lda oZl,x
+        sec
+        sbc zLo
+        sta oDl,x
+        lda oZh,x
+        sbc zHi
+        and #$1f
+        sta oDh,x
+        dex
+        bpl !-
+        rts
+}
+
+vSub: {
+        lda pvLo
+        sec
+        sbc #STEERACC
+        sta pvLo
+        lda pvHi
+        sbc #0
+        sta pvHi
+        rts
+}
+vAdd: {
+        lda pvLo
+        clc
+        adc #STEERACC
+        sta pvLo
+        lda pvHi
+        adc #0
+        sta pvHi
+        rts
 }
 
 // --- player against roadside objects and energy cells at the player's step
@@ -1604,20 +1715,40 @@ skip:   dex
 
         lda #$10                // fire: full throttle
         sta joy
-        // diff = px - target (16-bit)
+        // diff = px + v/32 - target (16-bit): where the kart will be soon
+        lda pvLo
+        sta t2Lo
+        lda pvHi
+        ldx #5
+!:      cmp #$80
+        ror
+        ror t2Lo
+        dex
+        bne !-
         lda pxHi
         ldy #0
         ora #0
         bpl !+
         dey
 !:      sty tHi
+        clc
+        adc t2Lo
+        sta tLo
+        lda t2Lo
+        ldy #0
+        ora #0
+        bpl !+
+        dey
+!:      tya
+        adc tHi
+        sta tHi
         lda target
         ldy #0
         ora #0
         bpl !+
         dey
 !:      sty t2Hi
-        lda pxHi
+        lda tLo
         sec
         sbc target
         sta tLo
@@ -1746,6 +1877,10 @@ sfxTab:      .byte $10, $20, $06, 10        // cell: triangle chirp up
 //  Render into the back buffer
 // =====================================================================
 render: {
+        lda pxHi                // the camera follows the kart half way
+        cmp #$80
+        ror
+        sta camX
         // hill crest: rel = (CREST0 - z) & $7ff, cut line from a table
         lda #<CREST0
         sec
@@ -1964,7 +2099,7 @@ rowLoop:
         sta ptrP
         lda pBaseHi,x
         sta ptrP+1
-        lda pxHi
+        lda camX
         cmp #$80
         ror
         clc
@@ -2190,7 +2325,7 @@ drawSlopes: {
         lda ptrC+1
         adc #>csT
         sta ptrC+1
-        lda pxHi
+        lda camX
         cmp #$80
         ror
         clc
@@ -2548,7 +2683,7 @@ drawSky: {
         // the kart's sideways position shifts the near layers more than
         // the far ones, so steering shows parallax on straights too
         ldx back
-        lda pxHi
+        lda camX
         sta latLo
         ldy #0
         ora #0
@@ -2943,29 +3078,61 @@ drawSprites: {
         clc
         adc backAdd
         sta dst+1
-        ldx shBase
-        // player: sprite 0, expanded, centre bottom; shakes after a crash
+        // the kart on screen: x = 160 + (px - camX) * 2, it shakes after a crash
+        lda pxHi
+        sec
+        sbc camX
+        asl
+        sta kOff
+        ldy #0
+        ora #0
+        bpl !+
+        dey
+!:      clc
+        adc #160
+        sta kxLo
+        tya
+        adc #0
+        sta kxHi
         lda crashT
         beq !+
         and #2
         asl
         asl
-        adc #[24+160-24-4]
-        jmp px0
-!:      lda #[24+160-24]
-px0:    sta shadow+0,x
-        lda frameCnt
+        sec
+        sbc #4
+        clc
+        adc kxLo
+        sta kxLo
+!:      ldx shBase
+        lda kxLo
+        sta shadow+0,x
+        clc
+        adc #24
+        sta shadow+2,x
+        lda #0
+        adc kxHi
+        sta tmp                 // msb of the right half
+        lda kxHi
+        sta msb                 // bit 0: left half
+        lda tmp
+        beq !+
+        lda msb
+        ora #2
+        sta msb
+!:      lda frameCnt            // a slow hover bob; up in a jump or a hop
         lsr
         lsr
         lsr
         and #1
-        eor #[HORIZON+100-42]
+        eor #KARTY
         sec
         ldy jumpT
         sbc jumpH,y
         ldy hopT
         sbc hopH,y
         sta shadow+1,x
+        sta shadow+3,x
         ldy #14                 // light blue; red flashes after a crash, white in a boost
         lda crashT
         and #4
@@ -2977,18 +3144,23 @@ px0:    sta shadow+0,x
         ldy #1
 !:      tya
         sta shadow+20,x
-        lda #[SPRBASE+12]
-        clc
-        adc anim
+        sta shadow+21,x
+        lda anim
+        beq !+
+        lda #7
+!:      clc
+        adc #SPRBASE
         ldy #0
         sta (dst),y
-        lda #1
+        clc
+        adc #1
+        iny
+        sta (dst),y
+        lda #3
         sta ena
-        sta expo
         lda #0
-        sta msb
-
-        // sort opponents by distance (nearest first)
+        sta expo
+        // opponents nearest first: drawObjects puts them on the multiplexer
         lda #0
         sta order
         lda #1
@@ -2998,26 +3170,82 @@ px0:    sta shadow+0,x
         jsr sort2
         jsr sort1
         jsr sort2
-
+        jsr oppLines
         lda #0
-        sta opp
-        jmp oppLoop
-hideA:  jmp hide                // trampoline for the far branches
-oppLoop:
-        ldy opp
-        ldx order,y
-        stx tmp2                // opponent index
-        iny
-        sty sprN                // sprite number 1..3
-        // visible? D in 78..511
+        sta oppNext
+        jsr drawObjects
+        ldx shBase
+        lda msb
+        sta shadow+16,x
+        lda ena
+        sta shadow+17,x
+        lda expo
+        sta shadow+18,x
+        rts
+}
+
+// road line of each opponent's bottom, $ff = not visible
+oppLines: {
+        ldx #2
+ol:     lda #$ff
+        sta oLnT,x
         lda oDh,x
         cmp #2
-        bcs hideA
+        bcs nx
         cmp #0
         bne !+
         lda oDl,x
         cmp #78
-        bcc hideA
+        bcc nx
+!:      lda oDh,x
+        lsr
+        lda oDl,x
+        ror
+        tay
+        lda lineFromD,y
+        cmp cutL
+        bcc nx
+        sta oLnT,x
+nx:     dex
+        bpl ol
+        rts
+}
+oLnT:        .fill 3, $ff
+
+// ---------------------------------------------------------------------
+//  Opponents nearer than the track step at dLo/dHi become multiplexer
+//  uses (nearest first, as the objects): a kart is one or two sprites.
+//  Called by drawObjects at every step.
+// ---------------------------------------------------------------------
+oppBefore: {
+again:  lda nUse
+        cmp #6
+        bcc !+
+        rts
+!:      ldy oppNext
+        cpy #3
+        bcc !+
+        rts
+!:      ldx order,y
+        lda oDh,x               // not nearer than this step: later
+        cmp dHi
+        bcc near
+        beq !+
+        rts
+!:      lda oDl,x
+        cmp dLo
+        bcc near
+        rts
+near:   inc oppNext
+        stx oIdx
+        lda oDh,x               // visible from D 78 to 511
+        cmp #2
+        bcs again
+        cmp #0
+        bne !+
+        lda oDl,x
+        cmp #78
+        bcc again
 !:      lda oDh,x
         lsr
         lda oDl,x
@@ -3025,20 +3253,20 @@ oppLoop:
         tay
         lda lineFromD,y
         cmp #$ff
-        beq hideA
-        sta line
-        cmp cutL                // beyond the hill crest
-        bcc hideA
-        // row centre + ox*s
+        beq again
+        cmp cutL                // beyond a hill crest
+        bcc again
+        sta oLine
+        // x: road centre at the nearest row boundary + the opponent's offset
         lsr
         lsr
         lsr
-        tay                     // row
+        tay
         lda pBaseLo,y
         sta ptrP
         lda pBaseHi,y
         sta ptrP+1
-        lda line                // road centre at the nearest row boundary
+        lda oLine
         clc
         adc #4
         lsr
@@ -3046,9 +3274,10 @@ oppLoop:
         lsr
         tay
         lda bCLo,y
-        sta cLo
+        sta oHxLo
         lda bCHi,y
-        sta cHi
+        sta oHxHi
+        ldx oIdx
         lda oOx,x
         cmp #$80
         ror
@@ -3061,95 +3290,128 @@ oppLoop:
         bpl !+
         dey
 !:      clc
-        adc cLo
-        sta hxLo
+        adc oHxLo
+        sta oHxLo
         tya
-        adc cHi
-        sta hxHi
-        // hx = 2*cx + 24 - halfW
-        asl hxLo
-        rol hxHi
-        ldy line
-        lda hxLo
+        adc oHxHi
+        sta oHxHi
+        // left sprite x = 2*centre + 24 - half width
+        asl oHxLo
+        rol oHxHi
+        ldy oLine
+        ldx kSize,y
+        lda oHxLo
         clc
         adc #24
-        sta hxLo
+        sta oHxLo
         bcc !+
-        inc hxHi
-!:      lda hxLo
+        inc oHxHi
+!:      lda oHxLo
         sec
-        sbc lineHalfW,y
-        sta hxLo
-        lda hxHi
+        sbc kHalfW,x
+        sta oHxLo
+        lda oHxHi
         sbc #0
-        sta hxHi
-        bmi hide
+        sta oHxHi
+        bmi skip                // off the left edge
         cmp #2
-        bcs hide
+        bcs skip
         cmp #1
-        bne place
-        lda hxLo
+        bne !+
+        lda oHxLo
         cmp #[344-256]
-        bcs hide
-place:
-        lda sprN
-        asl
-        clc
-        adc shBase
-        tax
-        lda hxLo
-        sta shadow+0,x
-        lda line
+        bcs skip
+!:      // a slot where it fits above the nearer uses
+        lda oLine
         clc
         adc #HORIZON
+        sta oBot
         sec
-        sbc lineH,y
-        sta shadow+1,x
-        ldx sprN
-        lda hxHi
-        beq !+
-        lda msb
-        ora bitTab,x
-        sta msb
-!:      lda ena
-        ora bitTab,x
-        sta ena
-        lda lineExp,y
-        beq !+
-        lda expo
-        ora bitTab,x
-        sta expo
-!:      // pointer and colour
-        lda lineFrame,y
+        sbc #21
+        sta oTop
+        lda oBot
         clc
-        adc #SPRBASE
-        adc anim
-        ldy sprN
-        sta (dst),y
-        ldx tmp2
-        lda oppColor,x
-        pha
-        lda sprN
-        clc
-        adc shBase
-        tax
+        adc #MUXGAP
+        bcc !+
+        lda #$ff
+!:      cmp sTop0
+        beq f0
+        bcc f0
+        cmp sTop1
+        beq f1
+        bcc f1
+skip:   jmp again
+f0:     lda oTop
+        sta sTop0
+        lda #0
+        jmp rec
+f1:     lda oTop
+        sta sTop1
+        lda #4
+rec:    pha
+        lda nUse
+        ora uBase
+        sta uw
+        tay
         pla
-        sta shadow+20,x
-hide:
-        inc opp
-        lda opp
-        cmp #3
+        sta uSlot,y
+        lsr
+        lsr
+        tax
+        stx tmp                 // slot 0/1
+        lda slotKeep,x
+        sta uKeep,y
+        lda oTop
+        sta uY,y
+        lda oBot
+        sta uBot,y
+        lda #0
+        sta uExp,y
+        sta tmp2                // msb bits
+        lda oHxHi
         beq !+
-        jmp oppLoop
-!:      jsr drawObjects
-        ldx shBase
-        lda msb
-        sta shadow+16,x
-        lda ena
-        sta shadow+17,x
-        lda expo
-        sta shadow+18,x
-        rts
+        lda slotMsbL,x
+        sta tmp2
+!:      lda oHxLo
+        sta uXL,y
+        clc
+        adc #24
+        sta uXR,y
+        lda oHxHi
+        adc #0
+        beq !+
+        lda slotMsbR,x
+        ora tmp2
+        sta tmp2
+!:      lda tmp2
+        sta uMsb,y
+        ldx oIdx
+        lda oppColor,x
+        sta uCL,y
+        sta uCR,y
+        ldx oLine
+        lda kSize,x
+        tax
+        lda anim
+        beq !+
+        lda #7
+!:      clc
+        adc #SPRBASE
+        sta tmp2
+        clc
+        adc kOffL,x
+        sta uPL,y
+        lda kOffR,x
+        bmi !+
+        clc
+        adc tmp2
+        sta uPR,y
+        jmp used
+!:      lda #EMPTYPTR
+        sta uPR,y
+used:   inc nUse
+        jmp again
+done:   rts
 }
 
 
@@ -3159,7 +3421,7 @@ hide:
 //  the screen by a raster event (sprite multiplexer). Nearest first, so
 //  when there is no room the far objects are dropped.
 // =====================================================================
-.const MUXGAP = 9               // lines between two uses of a slot
+
 
 drawObjects: {
         lda #$ff
@@ -3214,16 +3476,26 @@ drawObjects: {
         sta sTop0
         lda #[HORIZON+100]
         sta uBot,y
-        lda #[24+160-24]
+        lda kxLo
         sta uXL,y
         sta uXR,y
+        lda kxHi
+        beq !+
+        lda slotMsbL
+        sta uMsb,y
+!:
         lda #SHADOWPTR
         sta uPL,y
         lda #EMPTYPTR
         sta uPR,y
         inc nUse
 step:
-        ldx objS
+        jsr oppBefore           // opponents nearer than this step first
+        lda nUse
+        cmp #6
+        bcc !+
+        jmp emit
+!:      ldx objS
         lda objT,x
         bne !+
         jmp nextStep
@@ -3286,7 +3558,23 @@ fit0:   lda top
         sta sTop0
         lda #0
         jmp rec
-fit1:   lda top
+fit1:   // slot 1 only when it leaves room for the next opponent above
+        ldy oppNext
+f1n:    cpy #3
+        bcs f1ok
+        ldx order,y
+        lda oLnT,x
+        cmp #$ff
+        bne !+
+        iny
+        jmp f1n
+!:      clc
+        adc #HORIZON+MUXGAP
+        cmp top
+        beq f1ok
+        bcc f1ok
+        jmp nextStep
+f1ok:   lda top
         sta sTop1
         lda #4
 rec:    pha
@@ -3747,27 +4035,24 @@ lineFromD:
     }
 }
 
-// sprite size per road line: frame offset, expand flag, height, half width
-.var scales  = List().add(0.22, 0.35, 0.5, 0.62, 0.75, 0.87, 1.0).lock()
-.var optIdx  = List().add(0, 1, 2, 4, 6, 3, 4, 5, 6).lock()
-.var optExp  = List().add(0, 0, 0, 0, 0, 1, 1, 1, 1).lock()
-.function bestOpt(l) {
-    .var eff = 2*lineScale(l)
+// kart size per road line: 0 = full (48 px, two sprites) ... 4 = smallest
+.var kScales = List().add(1.0, 0.75, 0.5, 0.35, 0.22).lock()
+.function kSizeOf(l) {
+    .var eff = lineScale(l)
     .var best = 0
     .var bestErr = 99
-    .for (var o=0; o<optIdx.size(); o++) {
-        .var e = scales.get(optIdx.get(o)) * [optExp.get(o)==1 ? 2 : 1]
-        .if (abs(e-eff) < bestErr) {
-            .eval bestErr = abs(e-eff)
-            .eval best = o
+    .for (var k=0; k<kScales.size(); k++) {
+        .if (abs(kScales.get(k)-eff) < bestErr) {
+            .eval bestErr = abs(kScales.get(k)-eff)
+            .eval best = k
         }
     }
     .return best
 }
-lineFrame:   .fill NLINES, optIdx.get(bestOpt(i))*2
-lineExp:     .fill NLINES, optExp.get(bestOpt(i))
-lineH:       .fill NLINES, optExp.get(bestOpt(i))==1 ? 42 : 21
-lineHalfW:   .fill NLINES, optExp.get(bestOpt(i))==1 ? 24 : 12
+kSize:       .fill NLINES, kSizeOf(i)
+kHalfW:      .byte 24, 24, 12, 12, 12
+kOffL:       .byte 0, 2, 4, 5, 6           // sprite of the left half (or the only one)
+kOffR:       .byte 1, 3, $ff, $ff, $ff     // right half, $ff = none
 
 // distance (D in 512..1023, step 4) -> road line, $ff = not visible
 lineFromD4:
@@ -3783,10 +4068,10 @@ lineFromD4:
 
 // roadside objects: 4 pre-scaled frames, the 2 biggest also expanded
 .var oScales = List().add(0.3, 0.5, 0.75, 1.0).lock()
-.var oOptIdx = List().add(0, 1, 2, 3, 2, 3).lock()
-.var oOptExp = List().add(0, 0, 0, 0, 1, 1).lock()
+.var oOptIdx = List().add(0, 1, 2, 3).lock()
+.var oOptExp = List().add(0, 0, 0, 0).lock()
 .function objOpt(l) {
-    .var eff = 2*lineScale(l)
+    .var eff = 1.15*lineScale(l)
     .var best = 0
     .var bestErr = 99
     .for (var o=0; o<oOptIdx.size(); o++) {
@@ -4044,50 +4329,35 @@ starMap:     .fill 768, STARMAP.get(i)
 //  Sprites: hover kart seen from behind, scaled copies made here
 //  . = transparent  a = black outline  b = racer colour  c = yellow glow
 // ---------------------------------------------------------------------
-.var kartA = List().add(
-    "............",
-    "............",
-    "............",
-    "............",
-    "....aaaa....",
-    "...abbbba...",
-    "...abccba...",
-    "...aabbaa...",
-    "..aabbbbaa..",
-    ".abbbbbbbba.",
-    "abbbaaaabbba",
-    "abbbbbbbbbba",
-    "abaabbbbaaba",
-    "abaccbbccaba",
-    "abaccbbccaba",
-    "aabaaaaaabaa",
-    ".aa......aa.",
-    ".c.c....c.c.",
-    "..c......c..",
-    ".c.c....c.c.",
-    "............").lock()
-.var kartB = List().add(
-    "............",
-    "............",
-    "............",
-    "............",
-    "....aaaa....",
-    "...abbbba...",
-    "...abccba...",
-    "...aabbaa...",
-    "..aabbbbaa..",
-    ".abbbbbbbba.",
-    "abbbaaaabbba",
-    "abbbbbbbbbba",
-    "abaabbbbaaba",
-    "abaccbbccaba",
-    "abaccbbccaba",
-    "aabaaaaaabaa",
-    ".aa......aa.",
-    "..c......c..",
-    ".c.c....c.c.",
-    "..c......c..",
-    "............").lock()
+.var kartTop = List().add(
+    "........................",
+    "........................",
+    "........................",
+    "........................",
+    "........................",
+    "........................",
+    "........................",
+    "..........aaaa..........",
+    ".........abbbba.........",
+    ".........abccba.........",
+    "..aaaaaaaaaaaaaaaaaaaa..",
+    "..abbbbbbbbbbbbbbbbbba..",
+    "..aaaaaaabbbbbbaaaaaaa..",
+    ".aabbbbaabbccbbaabbbbaa.",
+    "abbbbbbaabccccbaabbbbbba",
+    "abccbbbaabbbbbbaabbbccba",
+    "abbbbbbaaaaaaaaaabbbbbba",
+    ".aaaaaa.cccccccc.aaaaaa.")
+.function kartWith(glow) {
+    .var l = List()
+    .for (var i=0; i<kartTop.size(); i++) .eval l.add(kartTop.get(i))
+    .eval l.add(glow, "........................", "........................")
+    .return l
+}
+.var kartA = kartWith("........c.c..c.c........")
+.var kartB = kartWith("........c..cc..c........")
+.eval kartA.lock()
+.eval kartB.lock()
 
 .function sprPix(rows, x, y) {
     .var ch = rows.get(y).charAt(x)
@@ -4121,10 +4391,43 @@ starMap:     .fill 768, STARMAP.get(i)
     .byte 0
 }
 
+// one sprite of a 24-pixel-wide image scaled by f: the part from column x0
+// (0 or 12) of a canvas cw wide (24: two sprites, 12: one), bottom aligned
+.macro emitKart(rows, f, cw, x0) {
+    .var w = max(1, round(24*f))
+    .var h = max(1, round(21*f))
+    .var ox = floor([cw-w]/2)
+    .var oy = 21-h
+    .for (var y=0; y<21; y++) {
+        .for (var b=0; b<3; b++) {
+            .var v = 0
+            .for (var p=0; p<4; p++) {
+                .var x = x0 + b*4+p - ox
+                .var pix = 0
+                .if (x >= 0 && x < w && y >= oy) {
+                    .var sx = min(23, floor([x+0.5]/f))
+                    .var sy = min(20, floor([y-oy+0.5]/f))
+                    .eval pix = sprPix(rows, sx, sy)
+                }
+                .eval v = v*4 + pix
+            }
+            .byte v
+        }
+    }
+    .byte 0
+}
+
+// per glow frame: full L/R, 3/4 L/R, 1/2, 0.35, 0.22 (7 sprites)
 *=SPRITES "Sprites"
-.for (var s=0; s<scales.size(); s++) {
-    emitSprite(kartA, scales.get(s))
-    emitSprite(kartB, scales.get(s))
+.for (var a=0; a<2; a++) {
+    .var k = a == 0 ? kartA : kartB
+    emitKart(k, 1.0, 24, 0)
+    emitKart(k, 1.0, 24, 12)
+    emitKart(k, 0.75, 24, 0)
+    emitKart(k, 0.75, 24, 12)
+    emitKart(k, 0.5, 12, 0)
+    emitKart(k, 0.35, 12, 0)
+    emitKart(k, 0.22, 12, 0)
 }
 
 // ---------------------------------------------------------------------
