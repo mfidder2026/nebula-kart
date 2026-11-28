@@ -434,6 +434,8 @@ hsRowHi:     .fill 5, >[TSCR+[17+i]*40+13]
 //  Game flow (called first in every tick; C set = no race tick)
 // ---------------------------------------------------------------------
 initGame: {
+        lda #2
+        sta lastTrack
         lda #0
         sta score
         sta score+1
@@ -654,10 +656,12 @@ nextTrack: {
         sta quitReq
         sec
         rts
-!:      inc trackNo
-        lda trackNo
-        cmp #3
-        bcc nt
+!:      lda trackNo
+        cmp lastTrack
+        bcs cup
+        inc trackNo
+        jmp nt
+cup:
         lda #4                  // all three: the cup is won, 5000 points
         sta raceState
         lda #200

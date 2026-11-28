@@ -310,6 +310,7 @@
 .label netMode  = $c4           // 0: one C64; else a network session
 .label kNext    = $c5
 .label zpOwner  = $c6           // the kart whose state is in the zero page
+.label lastTrack = $c7          // the cup ends after this track (2; a network game: its choice)
 // the kart table (all four karts; z of a kart = its camera z + CAMOFS)
 .label kZf      = $cec0
 .label kZl      = $cec4
@@ -371,6 +372,8 @@
 
 // =====================================================================
 BasicUpstart2(start)
+*=$080d "Lobby entry"
+        jmp start               // the framework lobby starts a game at $080D
 
 *=$0810 "Code"
 start:
@@ -395,8 +398,12 @@ start:
         bne !-
         lda #$35                // RAM everywhere, I/O on, no ROMs
         sta $01
+#if NET
+        jsr netCopy             // the network code up to $E000
+#else
         jsr vdcCopy             // C128 monitor code up to $E000
         jsr vdcStart            // a C128? then its 80-column screen
+#endif
 
         lda #<nmi
         sta $fffa
@@ -411,6 +418,9 @@ start:
         sta quitReq
         jsr initHigh
         jsr initSeats
+#if NET
+        jsr netBoot             // a session from the lobby: straight into the race
+#endif
         jmp title
 
 // --- from the title or the demo into a race (gameMode and the track are set)
@@ -541,7 +551,11 @@ main:
         bcc !+
         lda #4
 !:      sta nTicks
-tl:     jsr tick
+tl:
+#if NET
+        jsr netTick             // lockstep: everyone's input for this tick
+#endif
+        jsr tick
         jsr sound
         dec nTicks
         bne tl
@@ -583,6 +597,13 @@ nmi:    rti
 
 // race over: raster IRQ and sprites off, then the title (bank 0)
 toTitle:
+#if NET
+        lda netMode             // a network game: back to the lobby
+        beq !+
+        lda #1                  // game over
+        jmp net_end
+!:
+#endif
         sei
         lda #0
         sta $d01a
@@ -1017,12 +1038,14 @@ tick: {
         jsr flow                // countdown, finish, demo: C set = no race tick
         bcc !+
         rts
-!:      lda $dc00               // inputs (a network game: every player's)
+!:      lda netMode             // a network game: netTick filled kIn
+        bne !+
+        lda $dc00
         eor #$ff
         and #$1f
         ldx local
         sta kIn,x
-        jsr aiMove
+!:      jsr aiMove
         lda #0
         sta doneCnt
         // the people's karts in the same order on every C64 (kart 0 first)
@@ -1592,7 +1615,8 @@ kWrite: {
         rts
 }
 
-// the opponents' arrays: the other three karts, seen from kart kIdx
+// the opponents' arrays: the other three karts, seen from kart kIdx (its state
+// is in the zero page)
 buildView: {
         ldy #0
         ldx #0
@@ -1618,13 +1642,12 @@ bv:     cpx kIdx
 bn:     inx
         cpx #4
         bne bv
-        rts
+        jmp oppDist             // and their distances from this kart's camera
 }
 viewLocal: {
         lda local
         sta kIdx
-        jsr buildView
-        jmp oppDist
+        jmp buildView
 }
 
 // the zero page state of a kart <-> kState
@@ -4896,6 +4919,9 @@ objT:        .fill 128, 0
     "........................",
     "........................").lock()
 
+#if DETTEST
+.assert "the code ends below the determinism test", * <= $3f80, true
+#endif
 *=$c000 "Big tables"
 curveShift:
 .for (var r=0; r<NROWS; r++) {
@@ -5575,4 +5601,8 @@ slRecPairs:  .fill 2*SL_RECOFS.size(), recByte(i)
 slPool:      .fill SL_POOL.size(), SL_POOL.get(i)
 
 #import "front.asm"
+#if NET
+#import "netgame.asm"
+#else
 #import "vdc.asm"
+#endif

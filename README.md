@@ -134,12 +134,35 @@ the border turns red while the CPU is busy, so you can see how much of each fram
 | `src/race.asm` | Road renderer, raster interrupts, sprite multiplexer, game tick, sound, HUD |
 | `src/front.asm` | Title screen, music, high scores, game flow, the cup, colour themes, track layouts |
 | `src/vdc.asm` | The C128 80-column race monitor |
+| `src/netgame.asm`, `src/netgame.inc` | The network build (`-define NET`) for Commodore64_Gameserver |
+
+## Network play: up to four C64s
+
+![four C64s in one race, each from its own kart](docs/network-4players.png)
+
+Nebula Kart is one of the games of
+[Commodore64_Gameserver](https://github.com/mfidder2026/Commodore64_Gameserver)
+([games/nebulakart](https://github.com/mfidder2026/Commodore64_Gameserver/tree/main/games/nebulakart)),
+which builds the network version from this source and puts it on a disk with its standard lobby:
+
+- Up to four racers, each on their own C64 (C64 Ultimate, WiC64, or VICE), each with their
+  own view of the race. The computer drives the empty karts.
+- In the lobby a host opens a table: the cup, or one track. The others sit down.
+- **Lockstep:** only the joystick inputs cross the network. Every C64 runs the whole race:
+  - every person's kart gets the full physics, in the same order on every C64;
+  - a kart's 32 bytes of state are swapped through the zero page;
+  - the display only reads the game state.
+- **Network code:** `src/netgame.asm` and `src/netgame.inc` connect the game to the framework's
+  `net.s`. Build with `-define NET`, after assembling `net.s` for `$E000`; the Gameserver's
+  `tools/build.py` does that.
+- **Tests:** determinism (four bots, PAL, NTSC and network-like delays give the same game
+  state) and end-to-end with 2 and 4 VICEs over WiC64.
+- With four players the picture runs at 25 frames per second, the game at 50 ticks.
+- Not yet tested on real hardware or over RR-Net.
 
 ## Roadmap
 
 - **C128 monitor:** test it on a real C128.
-- **Network play** for up to four players with
-  [Commodore64_Gameserver](https://github.com/mfidder2026/Commodore64_Gameserver). It will use
-  the standard lobby and lockstep, over C64 Ultimate, WiC64 or RR-Net.
+- **Network play:** test it on real C64 Ultimates.
 - **Real valleys** and a horizon that moves with the hills.
-- **A packed (compressed) program** for faster loading.
+- **A packed (compressed) program** for faster loading (the network files already are).
