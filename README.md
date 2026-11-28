@@ -14,11 +14,11 @@ or levels.
 
 ## Play it
 
-Download `nebula-kart.d64` or `race.prg` from the [latest release](../../releases/latest).
+Download `nebula-kart.d64` or `nebula-kart.prg` from the [latest release](../../releases/latest).
 
-- **Real C64:** `LOAD"*",8,1` and `RUN`. The file is large (about 200 blocks), so a fast
-  loader cartridge or an SD2IEC/Ultimate helps.
-- **VICE:** drag the `.prg` or `.d64` onto `x64sc`, or run `x64sc -autostart race.prg`.
+- **Real C64:** `LOAD"*",8,1` and `RUN`. The program is packed (107 blocks) and unpacks itself
+  after loading; a fast loader cartridge or an SD2IEC/Ultimate still helps.
+- **VICE:** drag the `.prg` or `.d64` onto `x64sc`, or run `x64sc -autostart nebula-kart.prg`.
 
 Joystick in **port 2**. Fire or up accelerates, down brakes, left and right steer.
 
@@ -124,8 +124,19 @@ $env:VICE_DIR    = "C:\path\to\vice\bin"      # or keep it at ..\..\vice\bin
 .\build.ps1 -Disk -Run
 ```
 
-The build writes `build/race.prg`, plus `build/nebula-kart.d64` with `-Disk`. With `-Timing`,
-the border turns red while the CPU is busy, so you can see how much of each frame is left.
+The build writes:
+
+- `build/race.prg`: the program as assembled;
+- `build/nebula-kart.prg`: the same, packed to about half the size (it unpacks itself);
+- `build/nebula-kart.d64` with `-Disk`, with the packed program.
+
+Packing uses the LZ packer of
+[Commodore64_Gameserver](https://github.com/mfidder2026/Commodore64_Gameserver)
+(`framework/c64/packer`) and needs Python and cc65. The build looks for it in `$env:GAMESERVER_DIR`
+or `....Commodore64_Gameserver`; without it, the disk gets the unpacked program.
+
+With `-Timing`, the border turns red while the CPU is busy, so you can see how much of each frame
+is left.
 
 ## Sources
 
@@ -135,6 +146,7 @@ the border turns red while the CPU is busy, so you can see how much of each fram
 | `src/front.asm` | Title screen, music, high scores, game flow, the cup, colour themes, track layouts |
 | `src/vdc.asm` | The C128 80-column race monitor |
 | `src/netgame.asm`, `src/netgame.inc` | The network build (`-define NET`) for Commodore64_Gameserver |
+| `tools/pack.py` | Packs the program with the packer of Commodore64_Gameserver |
 
 ## Network play: up to four C64s
 
@@ -165,4 +177,3 @@ which builds the network version from this source and puts it on a disk with its
 - **C128 monitor:** test it on a real C128.
 - **Network play:** test it on real C64 Ultimates.
 - **Real valleys** and a horizon that moves with the hills.
-- **A packed (compressed) program** for faster loading (the network files already are).
