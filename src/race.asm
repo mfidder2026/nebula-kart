@@ -1024,6 +1024,8 @@ initKart: {
         sta zFr
         sta zHi
         sta lap
+        sta skyLo               // (every kart: the sky is in its state)
+        sta skyHi
         sta spdLo
         sta spdHi
         sta pxLo
