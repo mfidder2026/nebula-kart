@@ -1,0 +1,1067 @@
+// =====================================================================
+//  NEBULA KART - front end and game flow
+//  Title screen (VIC bank 0, ROM font), title music, high scores with
+//  name entry, the demo, the countdown, the finish, the cup of three
+//  tracks and their colour themes.
+//  Imported at the end of race.asm; lives after the slope tables.
+// =====================================================================
+
+*=$abd0 "Front end"
+
+.const TSCR = $0400             // title screen (bank 0)
+
+// ---------------------------------------------------------------------
+//  Title
+// ---------------------------------------------------------------------
+title: {
+        sei
+        lda #0
+        sta $d01a
+        sta $d015
+        asl $d019
+        jsr silence
+        lda $dd00               // VIC bank 0: the ROM font at $1000
+        ora #3
+        sta $dd00
+        lda #$0b               // screen off while it is built
+        sta $d011
+        lda #$08
+        sta $d016
+        lda #$14
+        sta $d018
+        lda #0
+        sta $d020
+        sta $d021
+        lda quitReq             // fire in the demo: straight into a game
+        cmp #2
+        beq play
+        lda gameMode            // a game just ended: a high score?
+        beq !+
+        lda #0
+        sta gameMode
+        jsr checkHigh
+!:      jsr drawTitle
+        jsr vdcTitle
+        lda #$1b
+        sta $d011
+        jsr musicInit
+        lda #0
+        sta titleLo
+        sta titleHi
+        lda #1
+        sta fireLock
+loop:   jsr vsync
+        jsr musicPlay
+        jsr twinkle
+        lda $dc00
+        and #$10
+        bne up
+        lda fireLock
+        bne cnt
+play:   lda #1
+        sta gameMode
+        jmp go
+up:     lda #0
+        sta fireLock
+cnt:    inc titleLo
+        bne !+
+        inc titleHi
+!:      lda titleHi
+        cmp #>[50*15]
+        bcc loop
+        lda titleLo
+        cmp #<[50*15]
+        bcc loop
+        lda #0                  // nobody pressed fire: the demo
+        sta gameMode
+go:     lda #0
+        sta quitReq
+        jsr silence
+        jsr initGame
+        jmp beginRace
+}
+
+// the C128 monitor code and maps: from their place in the file to $E000
+vdcCopy: {
+        ldx #0
+!:      .for (var p=0; p<8; p++) {
+            lda VSTAGEA+p*256,x
+            sta VHIGHA+p*256,x
+            lda VSTAGEB+p*256,x
+            sta VHIGHB+p*256,x
+        }
+        inx
+        bne !-
+        rts
+}
+
+vsync: {
+!:      lda $d011
+        bpl !-
+!:      lda $d011
+        bmi !-
+        rts
+}
+
+silence: {
+        lda #0
+        sta $d404
+        sta $d40b
+        sta $d412
+        rts
+}
+
+drawTitle: {
+        ldx #0
+!:      .for (var p=0; p<4; p++) {
+            lda titleScr+p*250,x
+            sta TSCR+p*250,x
+        }
+        inx
+        cpx #250
+        bne !-
+        // colours: one per row, the stars their own
+        lda #<TSCR
+        sta dst
+        sta ptrC
+        lda #>TSCR
+        sta dst+1
+        lda #$d8
+        sta ptrC+1
+        ldx #0
+rl:     ldy #39
+cl:     lda (dst),y
+        cmp #$2e
+        beq star
+        cmp #$2a
+        beq star
+        lda rowCol,x
+        jmp put
+star:   stx tmp
+        tya
+        clc
+        adc tmp
+        and #7
+        tax
+        lda starCols,x
+        ldx tmp
+put:    sta (ptrC),y
+        dey
+        bpl cl
+        lda dst
+        clc
+        adc #40
+        sta dst
+        sta ptrC
+        bcc !+
+        inc dst+1
+        inc ptrC+1
+!:      inx
+        cpx #25
+        bne rl
+        jmp drawHigh
+}
+rowCol:      .byte 1, 1, 1, 3, 14, 14, 6, 1, 7, 7, 8, 8, 2, 1, 15, 1, 7, 7, 1, 1, 15, 15, 1, 7, 11
+starCols:    .byte 11, 12, 15, 1, 12, 11, 15, 12
+
+// high score lines: rows 17-21, "1. NOV  12340"
+drawHigh: {
+        lda #0
+        sta hsTmp
+hl:     ldx hsTmp
+        lda hsRowLo,x
+        sta dst
+        lda hsRowHi,x
+        sta dst+1
+        txa
+        clc
+        adc #$31
+        ldy #0
+        sta (dst),y
+        iny
+        lda #$2e
+        sta (dst),y
+        lda mul3,x
+        tax
+        ldy #3
+        lda hsName,x
+        sta (dst),y
+        iny
+        lda hsName+1,x
+        sta (dst),y
+        iny
+        lda hsName+2,x
+        sta (dst),y
+        ldx hsTmp
+        lda hsHi,x
+        lsr
+        lsr
+        lsr
+        lsr
+        ora #$30
+        ldy #8
+        sta (dst),y
+        lda hsHi,x
+        and #15
+        ora #$30
+        iny
+        sta (dst),y
+        lda hsLo,x
+        lsr
+        lsr
+        lsr
+        lsr
+        ora #$30
+        iny
+        sta (dst),y
+        lda hsLo,x
+        and #15
+        ora #$30
+        iny
+        sta (dst),y
+        lda #$30
+        iny
+        sta (dst),y
+        inc hsTmp
+        lda hsTmp
+        cmp #5
+        bne hl
+        rts
+}
+hsTmp:  .byte 0
+
+// "PRESS FIRE" changes colour
+twinkle: {
+        lda titleLo
+        lsr
+        lsr
+        and #7
+        tax
+        lda flashTab,x
+        ldx #39
+!:      sta $d800+23*40,x
+        dex
+        bpl !-
+        rts
+}
+flashTab:    .byte 1, 7, 7, 8, 2, 8, 7, 7
+
+// ---------------------------------------------------------------------
+//  High scores
+// ---------------------------------------------------------------------
+initHigh: {
+        ldx #14
+!:      lda hsName0,x
+        sta hsName,x
+        dex
+        bpl !-
+        ldx #4
+!:      lda hsHi0,x
+        sta hsHi,x
+        lda hsLo0,x
+        sta hsLo,x
+        dex
+        bpl !-
+        lda #0
+        sta hsTmp
+        rts
+}
+
+// the score just played: into the table, with the player's name
+checkHigh: {
+        ldx #0
+cl:     lda score+1
+        cmp hsHi,x
+        bcc next
+        bne found
+        lda score
+        cmp hsLo,x
+        beq next
+        bcs found
+next:   inx
+        cpx #5
+        bne cl
+        rts
+found:  stx hsPos
+        ldy #4                  // move the lower places down
+sh:     cpy hsPos
+        beq ins
+        lda hsHi-1,y
+        sta hsHi,y
+        lda hsLo-1,y
+        sta hsLo,y
+        ldx mul3,y
+        lda hsName-3,x
+        sta hsName,x
+        lda hsName-2,x
+        sta hsName+1,x
+        lda hsName-1,x
+        sta hsName+2,x
+        dey
+        jmp sh
+ins:    lda score+1
+        sta hsHi,y
+        lda score
+        sta hsLo,y
+        ldx mul3,y
+        lda #1                  // "AAA"
+        sta hsName,x
+        sta hsName+1,x
+        sta hsName+2,x
+        jmp nameEntry
+}
+
+// three letters with the joystick: up/down change, fire or right goes on
+nameEntry: {
+        ldx #0
+        lda #$20
+!:      sta TSCR,x
+        sta TSCR+$100,x
+        sta TSCR+$200,x
+        sta TSCR+$2e8,x
+        inx
+        bne !-
+        ldx #39
+!:      lda neText1,x
+        sta TSCR+7*40,x
+        lda neText2,x
+        sta TSCR+10*40,x
+        lda #7
+        sta $d800+7*40,x
+        lda #1
+        sta $d800+10*40,x
+        sta $d800+13*40,x
+        dex
+        bpl !-
+        lda #$1b
+        sta $d011
+        jsr musicInit
+        lda #0
+        sta letter
+        lda #1
+        sta fireLock
+        lda #0
+        sta repT
+el:     jsr vsync
+        jsr musicPlay
+        // show the name, the current letter flashing
+        ldx hsPos
+        lda mul3,x
+        tax
+        ldy #0
+!:      lda hsName,x
+        sta TSCR+13*40+18,y
+        lda #1
+        cpy letter
+        bne !+
+        lda titleLo
+        and #8
+        beq !+
+        lda #7
+!:      sta $d800+13*40+18,y
+        inx
+        iny
+        cpy #3
+        bne !--
+        inc titleLo
+        lda repT
+        beq !+
+        dec repT
+        jmp el
+!:      lda $dc00
+        eor #$ff
+        and #$1f
+        bne !+
+        sta fireLock            // all let go
+        jmp el
+!:      tay
+        ldx hsPos
+        lda mul3,x
+        clc
+        adc letter
+        tax
+        tya
+        and #$01                // up: next letter
+        beq !+
+        inc hsName,x
+        lda hsName,x
+        cmp #27
+        bcc rep
+        lda #1
+        sta hsName,x
+        jmp rep
+!:      tya
+        and #$02                // down: letter before
+        beq !+
+        dec hsName,x
+        bne rep
+        lda #26
+        sta hsName,x
+        jmp rep
+!:      tya
+        and #$18                // fire or right: the next letter
+        beq rep
+        lda fireLock
+        bne el2
+        lda #1
+        sta fireLock
+        inc letter
+        lda letter
+        cmp #3
+        bne el2
+        rts
+rep:    lda #8
+        sta repT
+el2:    jmp el
+}
+letter:      .byte 0
+repT:        .byte 0
+.encoding "screencode_upper"
+neText1:     .text "            NEW HIGH SCORE!             "
+neText2:     .text "            ENTER YOUR NAME             "
+
+hsName:      .fill 15, 0
+hsHi:        .fill 5, 0
+hsLo:        .fill 5, 0
+hsName0:     .text "NOVZEKVARGLOSUN"
+hsHi0:       .byte $08, $06, $04, $02, $01
+hsLo0:       .byte $00, $00, $00, $50, $00
+mul3:        .byte 0, 3, 6, 9, 12
+hsRowLo:     .fill 5, <[TSCR+[17+i]*40+13]
+hsRowHi:     .fill 5, >[TSCR+[17+i]*40+13]
+
+// ---------------------------------------------------------------------
+//  Game flow (called first in every tick; C set = no race tick)
+// ---------------------------------------------------------------------
+initGame: {
+        lda #0
+        sta score
+        sta score+1
+        sta trackNo
+        jmp setupTrack
+}
+
+// the track's curves, objects and colours
+setupTrack: {
+        ldx trackNo
+        lda trkLo,x
+        sta recP
+        lda trkHi,x
+        sta recP+1
+        ldy #127
+!:      lda (recP),y
+        sta trackCurve,y
+        dey
+        bpl !-
+        lda recP
+        clc
+        adc #128
+        sta recP
+        bcc !+
+        inc recP+1
+!:      ldy #127
+!:      lda (recP),y
+        sta objT,y
+        dey
+        bpl !-
+        lda thmLo,x
+        sta recP
+        lda thmHi,x
+        sta recP+1
+        ldy #23
+!:      lda (recP),y
+        sta fix21,y
+        dey
+        bpl !-
+        ldy #31
+        ldx #7
+!:      lda (recP),y
+        sta stCol,x
+        dey
+        dex
+        bpl !-
+        rts
+}
+
+// the dune row colours of this track
+setDunes: {
+        ldx #119
+        lda duneCol
+!:      sta $d800+9*40,x
+        dex
+        bpl !-
+        rts
+}
+
+// end of initRace: countdown and the track's name
+raceStart: {
+        jsr vdcTrack            // C128: the map of this track on the 80 columns
+        lda #0
+        sta raceState
+        sta finT
+        sta demoLo
+        sta demoHi
+        lda gameMode
+        bne !+
+        lda #60
+        sta cntT
+        ldx #M_DEMO
+        lda #0
+        jmp showMsg
+!:      lda #1                  // a real game: the player drives
+        sta manual
+        lda #200
+        sta cntT
+        lda trackNo
+        clc
+        adc #M_TRACK1
+        tax
+        lda #0
+        jmp showMsg
+}
+
+flow: {
+        lda msgT                // a message that goes away
+        beq !+
+        dec msgT
+        bne !+
+        jsr restoreNames
+!:      lda gameMode
+        bne game
+        // the demo: fire starts a game; it ends by itself after a while
+        lda $dc00
+        and #$10
+        bne !+
+        lda #2
+        sta quitReq
+        sec
+        rts
+!:      inc demoLo
+        bne !+
+        inc demoHi
+!:      lda demoHi
+        cmp #>[50*45]
+        bcc game
+        lda #1
+        sta quitReq
+game:   lda raceState
+        beq count
+        cmp #2
+        beq finish
+        cmp #4
+        beq ending
+        clc                     // racing or time up: the normal tick
+        rts
+
+count:  dec cntT
+        bne cn
+        lda #1
+        sta raceState
+        lda gameMode
+        beq skip
+        ldx #M_GO
+        lda #50
+        jsr showMsg
+        lda #SFX_GO
+        jsr sfxStart
+        jmp skip
+cn:     lda gameMode
+        beq skip
+        lda cntT
+        ldx #M_3
+        cmp #150
+        beq beep
+        inx
+        cmp #100
+        beq beep
+        inx
+        cmp #50
+        bne skip
+beep:   lda #0
+        jsr showMsg
+        lda #SFX_BEEP
+        jsr sfxStart
+skip:   sec
+        rts
+
+        // finished: the time left becomes points, then the next track
+finish: lda timeS
+        beq fwait
+        lda tickCnt
+        and #1
+        bne fdrive
+        php
+        sei
+        sed
+        lda timeS
+        sec
+        sbc #1
+        sta timeS
+        lda score
+        clc
+        adc #$10                // 100 points per second
+        sta score
+        lda score+1
+        adc #0
+        sta score+1
+        cld
+        plp
+        lda #SFX_BLIP
+        jsr sfxStart
+fdrive: clc                     // the kart drives on by itself
+        rts
+fwait:  dec finT
+        bne fdrive
+        jmp nextTrack
+
+ending: dec finT
+        bne fdrive
+        lda #1
+        sta quitReq
+        sec
+        rts
+}
+
+// a lap done: LAP 2, FINAL LAP, the finish
+lapDone: {
+        lda raceState
+        cmp #1
+        bne done
+        lda lap
+        cmp #1
+        bne !+
+        ldx #M_LAP2
+        lda #100
+        jmp showMsg
+!:      cmp #2
+        bne !+
+        ldx #M_FINAL
+        lda #100
+        jmp showMsg
+!:      cmp #3
+        bne done
+        lda #2
+        sta raceState
+        lda #120
+        sta finT
+        jsr calcPos
+        sta posFin
+        tax
+        lda posBonLo,x
+        ldy posBonHi,x
+        jsr addScore2
+        lda posFin
+        clc
+        adc #M_FIN1
+        tax
+        lda #0
+        jsr showMsg
+        lda #SFX_BOOST
+        jmp sfxStart
+done:   rts
+}
+posBonLo:    .byte $00, $00, $50, $00       // 2000, 1000, 500, 0 points
+posBonHi:    .byte $02, $01, $00, $00
+
+nextTrack: {
+        lda gameMode            // the demo ends after one race
+        bne !+
+        lda #1
+        sta quitReq
+        sec
+        rts
+!:      inc trackNo
+        lda trackNo
+        cmp #3
+        bcc nt
+        lda #4                  // all three: the cup is won, 5000 points
+        sta raceState
+        lda #200
+        sta finT
+        lda #$00
+        ldy #$05
+        jsr addScore2
+        ldx #M_CUP
+        lda #0
+        jsr showMsg
+        lda #SFX_BOOST
+        jsr sfxStart
+        sec
+        rts
+nt:     jsr setupTrack
+        jsr setDunes
+        jsr initRace
+        sec
+        rts
+}
+
+// score += Y:A (BCD, tens of points)
+addScore2: {
+        php
+        sei
+        sed
+        clc
+        adc score
+        sta score
+        tya
+        adc score+1
+        sta score+1
+        cld
+        plp
+        rts
+}
+
+// A = racers ahead of the player (0-3)
+calcPos: {
+        lda lap
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora zHi
+        sta tHi
+        lda zLo
+        clc
+        adc #CAMOFS
+        sta tLo
+        bcc !+
+        inc tHi
+!:      ldy #0
+        ldx #2
+pl:     lda oLap,x
+        asl
+        asl
+        asl
+        asl
+        asl
+        ora oZh,x
+        cmp tHi
+        bcc behind
+        bne ahead
+        lda oZl,x
+        cmp tLo
+        bcc behind
+ahead:  iny
+behind: dex
+        bpl pl
+        tya
+        rts
+}
+
+// message X in the HUD (row 1, columns 0-21) for A ticks (0 = until the next)
+showMsg: {
+        sta msgT
+        lda msgLo,x
+        sta recP
+        lda msgHi,x
+        sta recP+1
+        ldy #21
+!:      lda (recP),y
+        sta SCREEN0+40,y
+        sta SCREEN1+40,y
+        lda #7
+        sta $d800+40,y
+        dey
+        bpl !-
+        rts
+}
+restoreNames: {
+        ldy #21
+!:      lda hudText+40,y
+        sta SCREEN0+40,y
+        sta SCREEN1+40,y
+        lda hudColor+40,y
+        sta $d800+40,y
+        dey
+        bpl !-
+        rts
+}
+
+.macro msg(s) {
+    .var l = floor([22 - s.size()] / 2)
+    .fill l, $20
+    .text s
+    .fill 22 - l - s.size(), $20
+}
+msgs:
+    msg("TRACK 1  DUNE RUN")
+    msg("TRACK 2  ICE RIDGE")
+    msg("TRACK 3  LAVA RIFT")
+    msg("3")
+    msg("2")
+    msg("1")
+    msg("GO!")
+    msg("LAP 2")
+    msg("FINAL LAP")
+    msg("FINISH! 1ST PLACE")
+    msg("FINISH! 2ND PLACE")
+    msg("FINISH! 3RD PLACE")
+    msg("FINISH! 4TH PLACE")
+    msg("TIME UP")
+    msg("GAME OVER")
+    msg("CUP COMPLETE!")
+    msg("DEMO  PRESS FIRE")
+.assert "message count", *-msgs, 22*17
+msgLo:       .fill 17, <[msgs+22*i]
+msgHi:       .fill 17, >[msgs+22*i]
+
+// ---------------------------------------------------------------------
+//  Colour themes: fix21, fix22, fix23 (8 each), stripes A/B (ground,
+//  road, rumble), far land behind a crest, dune colour RAM
+// ---------------------------------------------------------------------
+stCol:       .byte 9, 11, 2, 8, 12, 1
+farCol:      .byte 9
+duneCol:     .byte 15
+themes:
+// dune run: blue to purple sky, grey mountains, orange mesas, yellow dunes
+    .byte 6, 4, 10, 11, 9, 8, 8, 8
+    .byte 11, 11, 11, 11, 11, 12, 12, 12
+    .byte 9, 9, 9, 8, 8, 10, 10, 10
+    .byte 9, 11, 2, 8, 12, 1, 9, 15
+// ice ridge: deep blue to cyan, white peaks, ice blue mesas, snow
+    .byte 6, 14, 3, 1, 14, 1, 1, 1
+    .byte 1, 1, 1, 1, 1, 12, 12, 12
+    .byte 9, 9, 9, 14, 14, 14, 14, 14
+    .byte 15, 11, 6, 1, 12, 14, 15, 9
+// lava rift: smoke brown to red glow, dark peaks, black rocks, lava
+    .byte 9, 2, 8, 11, 0, 9, 9, 9
+    .byte 11, 11, 11, 11, 11, 12, 12, 12
+    .byte 9, 9, 9, 0, 0, 7, 7, 7
+    .byte 2, 11, 8, 9, 12, 7, 2, 10
+thmLo:       .fill 3, <[themes+32*i]
+thmHi:       .fill 3, >[themes+32*i]
+
+// ---------------------------------------------------------------------
+//  The three tracks: (length in 64-unit steps, curve); the last segment
+//  fills the lap to 128 steps
+// ---------------------------------------------------------------------
+.var trackSegs = List().add(
+    List().add(8,0, 10,8, 6,0, 12,-12, 4,0, 8,14, 10,-6, 6,0,
+               12,10, 8,0, 10,-14, 6,4, 8,0, 10,-8, 0,0),
+    List().add(10,0, 6,10, 4,0, 10,-14, 6,6, 8,-8, 6,0, 12,12,
+               4,0, 10,-12, 8,14, 6,0, 10,-6, 8,8, 0,0),
+    List().add(6,0, 8,-15, 4,0, 8,15, 6,-10, 6,10, 8,0, 10,-14,
+               6,0, 6,15, 6,-15, 8,0, 12,12, 8,-8, 0,0))
+.function curveList(segs) {
+    .var cl = List()
+    .var used = 0
+    .for (var k=0; k<segs.size()-2; k+=2) .eval used = used + segs.get(k)
+    .for (var k=0; k<segs.size(); k+=2) {
+        .var n = segs.get(k)
+        .if (k == segs.size()-2) .eval n = 128 - used
+        .for (var j=0; j<n; j++) .eval cl.add(segs.get(k+1))
+    }
+    .return cl
+}
+trackData:
+.for (var t=0; t<3; t++) {
+    .var cl = curveList(trackSegs.get(t))
+    .if (cl.size() != 128) .error "track " + t + " is " + cl.size() + " steps"
+    .fill 128, cl.get(i) & $ff
+    .fill 128, objAt(i, cl)
+}
+trkLo:       .fill 3, <[trackData+256*i]
+trkHi:       .fill 3, >[trackData+256*i]
+
+// ---------------------------------------------------------------------
+//  Title music: lead (pulse), arpeggio (triangle), bass (saw); 64 steps
+// ---------------------------------------------------------------------
+musicInit: {
+        ldx #$18
+        lda #0
+!:      sta $d400,x
+        dex
+        bpl !-
+        lda #$0f
+        sta $d418
+        lda #$00
+        sta $d402
+        lda #$06
+        sta $d403               // lead pulse width
+        lda #$08
+        sta $d405
+        lda #$a6
+        sta $d406
+        lda #$04
+        sta $d40c
+        lda #$00
+        sta $d40d
+        lda #$07
+        sta $d413
+        lda #$00
+        sta $d414
+        lda #0
+        sta mPos
+        sta mFrm
+        sta mGate
+        rts
+}
+
+musicPlay: {
+        lda mGate               // gate on for the notes set last frame
+        beq !+
+        lsr
+        bcc n1
+        ldx #$41
+        stx $d404
+n1:     lsr
+        bcc n2
+        ldx #$11
+        stx $d40b
+n2:     lsr
+        bcc n3
+        ldx #$21
+        stx $d412
+n3:     lda #0
+        sta mGate
+!:      dec mFrm
+        bpl done
+        lda #6
+        sta mFrm
+        ldx mPos
+        ldy tLead,x
+        beq !+
+        lda noteLo,y
+        sta $d400
+        lda noteHi,y
+        sta $d401
+        lda #$40
+        sta $d404
+        lda #1
+        ora mGate
+        sta mGate
+!:      ldy tArp,x
+        beq !+
+        lda noteLo,y
+        sta $d407
+        lda noteHi,y
+        sta $d408
+        lda #$10
+        sta $d40b
+        lda #2
+        ora mGate
+        sta mGate
+!:      ldy tBass,x
+        beq !+
+        lda noteLo,y
+        sta $d40e
+        lda noteHi,y
+        sta $d40f
+        lda #$20
+        sta $d412
+        lda #4
+        ora mGate
+        sta mGate
+!:      inx
+        cpx #64
+        bne !+
+        ldx #0
+!:      stx mPos
+done:   rts
+}
+
+// PAL frequency registers for MIDI notes 0-95
+.function noteReg(n) { .return round(440 * pow(2, [n-69]/12) * 16777216 / 985248) }
+noteLo:      .fill 96, <noteReg(i)
+noteHi:      .fill 96, >noteReg(i)
+
+.var mLead = List().add(
+    69,0,72,0,76,0,74,72,  69,0,0,0,65,0,69,0,
+    72,0,76,0,79,0,76,0,   74,0,0,0,71,0,67,0,
+    69,0,72,0,76,0,81,0,   79,0,77,0,76,0,72,0,
+    74,0,76,0,74,0,71,0,   68,0,71,0,76,0,0,0)
+.var mRoot = List().add(45, 41, 48, 43, 45, 41, 43, 40)
+.var mChord = List().add(
+    List().add(57,60,64), List().add(53,57,60), List().add(60,64,67), List().add(55,59,62),
+    List().add(57,60,64), List().add(53,57,60), List().add(55,59,62), List().add(56,59,64))
+.var arpIdx = List().add(0,1,2,1,0,1,2,1)
+.var bassPat = List().add(0,-1,-1,0,12,-1,0,-1)
+tLead:       .fill 64, mLead.get(i)
+tArp:        .fill 64, mChord.get(floor(i/8)).get(arpIdx.get(i&7))
+tBass:       .fill 64, bassPat.get(i&7) < 0 ? 0 : mRoot.get(floor(i/8)) + bassPat.get(i&7)
+
+// ---------------------------------------------------------------------
+//  Title screen, built at assembly time: logo, stars, texts
+// ---------------------------------------------------------------------
+.var tScr = List()
+.var tCol = List()
+.for (var i=0; i<1000; i++) {
+    .eval tScr.add($20)
+    .eval tCol.add(1)
+}
+.var LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+.var DIGITS = "0123456789"
+.var PUNCT = ".!:-/'()*,?"
+.var PUNCTC = List().add($2e, $21, $3a, $2d, $2f, $27, $28, $29, $2a, $2c, $3f)
+.function scOf(ch) {
+    .for (var k=0; k<LETTERS.size(); k++) .if (LETTERS.charAt(k) == ch) .return k+1
+    .for (var k=0; k<DIGITS.size(); k++) .if (DIGITS.charAt(k) == ch) .return $30+k
+    .for (var k=0; k<PUNCT.size(); k++) .if (PUNCT.charAt(k) == ch) .return PUNCTC.get(k)
+    .return $20
+}
+.macro putText(row, col, str, colour) {
+    .for (var i=0; i<str.size(); i++) {
+        .eval tScr.set(row*40+col+i, scOf(str.charAt(i)))
+        .eval tCol.set(row*40+col+i, colour)
+    }
+}
+.macro centerText(row, str, colour) {
+    putText(row, floor([40-str.size()]/2), str, colour)
+}
+.function glyph(ch) {
+    .if (ch == "N") .return List().add("#..#","##.#","#.##","#..#","#..#")
+    .if (ch == "E") .return List().add("####","#...","###.","#...","####")
+    .if (ch == "B") .return List().add("###.","#..#","###.","#..#","###.")
+    .if (ch == "U") .return List().add("#..#","#..#","#..#","#..#",".##.")
+    .if (ch == "L") .return List().add("#...","#...","#...","#...","####")
+    .if (ch == "A") .return List().add(".##.","#..#","####","#..#","#..#")
+    .if (ch == "K") .return List().add("#..#","#.#.","##..","#.#.","#..#")
+    .if (ch == "R") .return List().add("###.","#..#","###.","#.#.","#..#")
+    .if (ch == "T") .return List().add("####",".##.",".##.",".##.",".##.")
+    .error "no glyph for " + ch
+}
+.var HASH = "#"
+.macro putLogo(row, col, word, colours) {
+    .for (var li=0; li<word.size(); li++) {
+        .var g = glyph(word.charAt(li))
+        .for (var r=0; r<5; r++) {
+            .for (var c=0; c<4; c++) {
+                .if (g.get(r).charAt(c) == HASH.charAt(0)) {
+                    .eval tScr.set([row+r]*40 + col + li*5 + c, $a0)
+                    .eval tCol.set([row+r]*40 + col + li*5 + c, colours.get(r))
+                }
+            }
+        }
+    }
+}
+// stars first, the rest is drawn over them
+.var sd = 4711
+.for (var n=0; n<90; n++) {
+    .eval sd = mod(sd*75 + 74, 65537)
+    .var p = mod(sd, 1000)
+    .var row = floor(p/40)
+    .var col = mod(p, 40)
+    .if (row < 2 || row == 7 || row == 13 || row == 15 || row == 22 || [row < 13 && [col < 4 || col > 35]]) {
+        .eval tScr.set(p, mod(sd, 7) == 0 ? $2a : $2e)
+        .eval tCol.set(p, List().add(11, 12, 15, 1, 12, 11, 15).get(mod(sd>>3, 7)))
+    }
+}
+.for (var i=0; i<40; i++) {
+    .eval tScr.set(1*40+i, $20)
+    .eval tScr.set(7*40+i, $20)
+    .eval tScr.set(13*40+i, $20)
+}
+:putLogo(2, 5, "NEBULA", List().add(1, 3, 14, 14, 6))
+:putLogo(8, 10, "KART", List().add(7, 7, 8, 8, 2))
+:centerText(14, "A RACE ACROSS THE NEBULA", 15)
+:centerText(16, "HIGH SCORES", 7)
+.for (var r=17; r<22; r++) {
+    .for (var c=0; c<40; c++) .eval tCol.set(r*40+c, r == 17 ? 7 : r < 20 ? 1 : 15)
+}
+:centerText(23, "PRESS FIRE TO RACE", 7)
+:centerText(24, "JOYSTICK IN PORT 2", 11)
+
+titleScr:    .fill 1000, tScr.get(i)
+
+.assert "front end fits below the big tables", * <= $c000, true

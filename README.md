@@ -1,0 +1,126 @@
+# Nebula Kart
+
+A pseudo-3D kart racer for the Commodore 64, written in 6502 assembly (Kick Assembler).
+Hover karts race across three alien worlds at 50 frames per second, with parallax skies,
+hills, jumps, time gates and a sprite multiplexer for everything along the road.
+
+Nebula Kart has its own theme, characters and tracks. Classic arcade racers such as Buggy Boy
+inspired some of the mechanics (time gates, jumps, rocks to avoid), not the graphics, names
+or levels.
+
+![title and demo](docs/title.png)
+
+![the three tracks](docs/tracks.png)
+
+## Play it
+
+Download `nebula-kart.d64` or `race.prg` from the [latest release](../../releases/latest).
+
+- **Real C64:** `LOAD"*",8,1` and `RUN`. The file is large (about 200 blocks), so a fast
+  loader cartridge or an SD2IEC/Ultimate helps.
+- **VICE:** drag the `.prg` or `.d64` onto `x64sc`, or run `x64sc -autostart race.prg`.
+
+Joystick in **port 2**. Fire or up accelerates, down brakes, left and right steer.
+
+## The game
+
+- **A cup of three tracks**, each with its own colour theme and layout:
+  - **Dune Run**: a desert with orange mesas and yellow dunes under a purple sky.
+  - **Ice Ridge**: white peaks, ice-blue mesas and snow.
+  - **Lava Rift**: dark rocks, a red glow and rivers of lava.
+- **Three laps per track** against three rivals: ZEK-9, VARA and GLORB. You are NOVA.
+- **Countdown:** 3-2-1-GO! before every race.
+- **The finish:**
+  - You get a bonus for your place: 2000, 1000 or 500 points.
+  - Every second left on the clock is worth another 100 points.
+  - Win all three tracks for a 5000-point cup bonus.
+- **The clock:** you start each track with 30 seconds.
+  - **Time gates** (a post on both sides of the road, [picture](docs/gates.png)) add 10 seconds.
+  - When the clock runs out, it is game over.
+- **Energy cells:**
+  - Red, cyan and green cells float on the road.
+  - Take them in the order shown top right (`***`) for 500 points and a speed boost.
+- **Launch pads and rocks:** a pad throws your kart into the air, over the rock that follows it.
+  In the air you cannot hit anything, and your kart's shadow stays on the ground
+  ([picture](docs/jump.png)).
+- **Hills:** the road disappears behind each crest ([picture](docs/hills.png)). Rivals and
+  objects beyond the crest stay hidden until you are over the top. Go over a crest fast and
+  your kart makes a little hop.
+- **Risk:** hit a roadside object and you spin out. You can also bump into rivals, and driving
+  off the road slows you down.
+- **Title screen** with music, a high-score table with name entry, and a demo race when nobody
+  presses fire.
+
+## Technical notes
+
+- **Road:**
+  - The road is built from multicolour characters: every character code *is* its own 4-pixel
+    pattern, so drawing a road row means writing bytes.
+  - Rows 1-12 have slanted edges, drawn with three generated slope character sets
+    ([before and after](docs/road-before-after.png)).
+  - Only what changed since this buffer was last drawn is redrawn. Rows that miss a raster
+    deadline wait one frame, which keeps the game at 50 fps in curves.
+- **Stripes and hills cost no drawing:** a raster interrupt changes `$d021`-`$d023` per line.
+  - The stripe edges come from a single lookup table.
+  - A hill crest is a colour change: the road above the crest line gets the colour of the far
+    land.
+- **Parallax sky** ([three moments in a curve](docs/parallax.png)):
+  - Mountains, mesas and dunes each have their own fine horizontal scroll (`$d016`), set by the
+    raster interrupt at the end of the line above each strip.
+  - The layers move at ratios 1:2:8, in curves and when you steer.
+- **Sprite multiplexer** ([objects along the road](docs/roadside.png)):
+  - Sprites 4-7 form two slots of a left/right pair. They are reused further down the screen
+    for roadside objects, energy cells, pads, rocks, gates and the jump shadow.
+  - The interrupt works through a sorted list of reload lines between the colour changes.
+- **Deterministic game logic:**
+  - The game runs as a fixed tick in the main loop, and the interrupt only displays.
+  - This is the basis for a lockstep network version.
+- **Memory:**
+  - The front end (title, music, high scores, game flow, tracks) lives at `$ABD0`.
+  - The C128 monitor code is stored at `$5000` and `$6000` in the file and copied to `$E000`
+    at start.
+
+## C128 race monitor (work in progress)
+
+On a Commodore 128 in C64 mode, the 80-column VDC chip stays reachable at `$D600`. Nebula Kart
+checks for a C128 at start (`$D030`) and then uses the 80-column screen as a second monitor:
+
+- the map of the current track;
+- the four karts moving on that map;
+- the standings, time, score and speed.
+
+On a plain C64 nothing changes.
+
+**Status:** not working yet. On a C128 (tested in VICE `x128 -go64`) the program stops right
+after `RUN`, and the cause is still under investigation. On a C64 the game is fully playable.
+
+## Building
+
+You need Java, [Kick Assembler](http://theweb.dk/KickAssembler/) and, to test,
+[VICE](https://vice-emu.sourceforge.io/).
+
+```powershell
+$env:KICKASS_JAR = "C:\path\to\KickAss.jar"   # or keep it at ..\..\kick\KickAss.jar
+$env:VICE_DIR    = "C:\path\to\vice\bin"      # or keep it at ..\..\vice\bin
+.\build.ps1 -Disk -Run
+```
+
+The build writes `build/race.prg`, plus `build/nebula-kart.d64` with `-Disk`. With `-Timing`,
+the border turns red while the CPU is busy, so you can see how much of each frame is left.
+
+## Sources
+
+| File | What |
+|---|---|
+| `src/race.asm` | Road renderer, raster interrupts, sprite multiplexer, game tick, sound, HUD |
+| `src/front.asm` | Title screen, music, high scores, game flow, the cup, colour themes, track layouts |
+| `src/vdc.asm` | The C128 80-column race monitor |
+
+## Roadmap
+
+- **C128 monitor:** finish it, so the map and standings work on a real C128.
+- **Network play** for up to four players with
+  [Commodore64_Gameserver](https://github.com/mfidder2026/Commodore64_Gameserver). It will use
+  the standard lobby and lockstep, over C64 Ultimate, WiC64 or RR-Net.
+- **Real valleys** and a horizon that moves with the hills.
+- **A packed (compressed) program** for faster loading.
