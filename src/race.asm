@@ -322,6 +322,8 @@
 .label kHum     = $cedc         // 1: a person's kart (physics), 0: the computer's
 .label kIn      = $cee0         // input per kart for this tick (joy bits, active high)
 .label oCol     = $cee4         // colours of the three karts in the view
+.label finOrd   = $cee8         // per kart: 1-4 = the order it finished in, 0 = not yet
+.label finCnt   = $ceec
 .label kState   = $cf00         // per kart 32 bytes: the zero page below while it is not ticked
 
 .label PBUF     = $7f00         // the player's hard turns: left L/R, right L/R
@@ -360,6 +362,7 @@
 .const SFX_BLIP  = 9
 // HUD messages (front.asm: msgs)
 .const M_TRACK1 = 0
+.const NTRACKS  = 5             // the cup: Dune Run, Ice Ridge, Lava Rift, Neon Canyon, Moss Moon
 .const M_3      = 3
 .const M_GO     = 6
 .const M_LAP2   = 7
@@ -933,8 +936,13 @@ initRace: {
         lda #0
         sta pWait
         sta borderC
+        sta finCnt
         ldx #127
 !:      sta cellGot,x
+        dex
+        bpl !-
+        ldx #3
+!:      sta finOrd,x
         dex
         bpl !-
         // the kart table: the grid, the computer's speeds (faster on later tracks)
@@ -949,12 +957,8 @@ initRace: {
         sta kZl,x
         lda gridX,x
         sta kX,x
-        lda trackNo
-        asl
-        asl
-        asl
-        asl
-        asl
+        ldy trackNo
+        lda trkFast,y
         clc
         adc aiSpL,x
         sta kSpL,x
@@ -1079,6 +1083,9 @@ kn:     ldx kNext
         sta raceState
         lda #120
         sta finT
+#if NET
+        jsr netRaceEnd          // a network game: the finishing order, a little longer
+#endif
 !:      jmp viewLocal
 }
 
@@ -1582,9 +1589,23 @@ am:     lda kHum,x
         and #$1f
         sta kZh,x
         inc kLap,x
+        lda kLap,x              // the computer's kart finishes after three laps
+        cmp #3
+        bne an
+        jsr markFin
 an:     dex
         bpl am
         rts
+}
+
+// kart X has finished: remember in which order
+markFin: {
+        lda finOrd,x
+        bne !+
+        inc finCnt
+        lda finCnt
+        sta finOrd,x
+!:      rts
 }
 
 // the kart in the zero page back into the kart table
@@ -4541,6 +4562,7 @@ aiSpL:       .byte $20, $30, $60, $90
 aiSpH:       .byte 4, 4, 4, 4
 kColT:       .byte 14, 13, 4, 3
 bitT:        .byte 1, 2, 4, 8
+trkFast:     .byte 0, 32, 64, 64, 80    // per track: the computer's karts a little faster
 oppStartZ:   .byte CAMOFS+60, CAMOFS+120, CAMOFS+170
 oppSpL:      .byte $30, $60, $90
 oppSpH:      .byte 4, 4, 4

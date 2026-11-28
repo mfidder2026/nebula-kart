@@ -112,14 +112,35 @@ silence: {
 }
 
 drawTitle: {
-        ldx #0
-!:      .for (var p=0; p<4; p++) {
-            lda titleScr+p*250,x
-            sta TSCR+p*250,x
-        }
-        inx
-        cpx #250
-        bne !-
+        // the screen, RLE-packed: $FF, count, byte = a run; anything else = itself
+        lda #<titleRle
+        sta recP
+        lda #>titleRle
+        sta recP+1
+        lda #<TSCR
+        sta dst
+        lda #>TSCR
+        sta dst+1
+        ldy #0
+dt:     jsr rleByte
+        ldx #1
+        cmp #$ff
+        bne run
+        jsr rleByte
+        tax
+        jsr rleByte
+run:    sta (dst),y
+        inc dst
+        bne !+
+        inc dst+1
+!:      dex
+        bne run
+        lda dst+1
+        cmp #>[TSCR+1000]
+        bne dt
+        lda dst
+        cmp #<[TSCR+1000]
+        bne dt
         // colours: one per row, the stars their own
         lda #<TSCR
         sta dst
@@ -160,6 +181,13 @@ put:    sta (ptrC),y
         cpx #25
         bne rl
         jmp drawHigh
+}
+rleByte: {
+        lda (recP),y
+        inc recP
+        bne !+
+        inc recP+1
+!:      rts
 }
 rowCol:      .byte 1, 1, 1, 3, 14, 14, 6, 1, 7, 7, 8, 8, 2, 1, 15, 1, 7, 7, 1, 1, 15, 15, 1, 7, 11
 starCols:    .byte 11, 12, 15, 1, 12, 11, 15, 12
@@ -434,7 +462,7 @@ hsRowHi:     .fill 5, >[TSCR+[17+i]*40+13]
 //  Game flow (called first in every tick; C set = no race tick)
 // ---------------------------------------------------------------------
 initGame: {
-        lda #2
+        lda #NTRACKS-1
         sta lastTrack
         lda #0
         sta score
@@ -450,26 +478,33 @@ initGame: {
 // the track's curves, objects and colours
 setupTrack: {
         ldx trackNo
-        lda trkLo,x
+        lda trkLo,x             // the objects per step
         sta recP
         lda trkHi,x
         sta recP+1
         ldy #127
 !:      lda (recP),y
-        sta trackCurve,y
-        dey
-        bpl !-
-        lda recP
-        clc
-        adc #128
-        sta recP
-        bcc !+
-        inc recP+1
-!:      ldy #127
-!:      lda (recP),y
         sta objT,y
         dey
         bpl !-
+        lda segLo,x             // the curve per step, from (steps, curve) segments
+        sta recP
+        lda segHi,x
+        sta recP+1
+        ldx #0
+        ldy #0
+sg:     lda (recP),y
+        beq sd
+        sta tmp
+        iny
+        lda (recP),y
+        iny
+!:      sta trackCurve,x
+        inx
+        dec tmp
+        bne !-
+        jmp sg
+sd:     ldx trackNo
         lda thmLo,x
         sta recP
         lda thmHi,x
@@ -519,9 +554,8 @@ raceStart: {
         jmp showMsg
 !:      lda #200
         sta cntT
-        lda trackNo
-        clc
-        adc #M_TRACK1
+        ldx trackNo
+        lda trkMsg,x
         tax
         lda #0
         jmp showMsg
@@ -630,6 +664,8 @@ lapDone: {
         bne done
         lda #2
         sta rs
+        ldx kIdx
+        jsr markFin
         jsr calcPos
         sta posFin
         tax
@@ -666,6 +702,12 @@ cup:
         sta raceState
         lda #200
         sta finT
+#if NET
+        lda netMode             // a network game: the standings instead (no bonus,
+        beq !+                  // the scores of all karts stay comparable)
+        jmp netCupEnd
+!:
+#endif
         lda #$00
         ldy #$05
         jsr addScore2
@@ -793,9 +835,12 @@ msgs:
     msg("GAME OVER")
     msg("CUP COMPLETE!")
     msg("DEMO  PRESS FIRE")
-.assert "message count", *-msgs, 22*17
-msgLo:       .fill 17, <[msgs+22*i]
-msgHi:       .fill 17, >[msgs+22*i]
+    msg("TRACK 4  NEON CANYON")
+    msg("TRACK 5  MOSS MOON")
+.assert "message count", *-msgs, 22*19
+msgLo:       .fill 19, <[msgs+22*i]
+msgHi:       .fill 19, >[msgs+22*i]
+trkMsg:      .byte 0, 1, 2, 17, 18     // the message with each track's name
 
 // ---------------------------------------------------------------------
 //  Colour themes: fix21, fix22, fix23 (8 each), stripes A/B (ground,
@@ -820,8 +865,18 @@ themes:
     .byte 11, 11, 11, 11, 11, 12, 12, 12
     .byte 9, 9, 9, 0, 0, 7, 7, 7
     .byte 9, 12, 2, 9, 12, 7, 2, 10
-thmLo:       .fill 3, <[themes+32*i]
-thmHi:       .fill 3, >[themes+32*i]
+// neon canyon: black night to a purple glow, grey peaks, pink mesas, a black floor
+    .byte 0, 6, 4, 11, 0, 0, 0, 0
+    .byte 11, 11, 11, 11, 11, 12, 12, 12
+    .byte 4, 4, 4, 10, 10, 3, 3, 3
+    .byte 0, 12, 4, 0, 12, 3, 0, 14
+// moss moon: pale sky, green peaks, green hills and moss
+    .byte 14, 3, 7, 11, 5, 5, 5, 5
+    .byte 11, 11, 11, 11, 11, 12, 12, 12
+    .byte 15, 15, 15, 5, 5, 13, 13, 13
+    .byte 5, 12, 2, 5, 12, 1, 13, 7
+thmLo:       .fill NTRACKS, <[themes+32*i]
+thmHi:       .fill NTRACKS, >[themes+32*i]
 
 // ---------------------------------------------------------------------
 //  The three tracks: (length in 64-unit steps, curve); the last segment
@@ -833,7 +888,12 @@ thmHi:       .fill 3, >[themes+32*i]
     List().add(10,0, 6,10, 4,0, 10,-14, 6,6, 8,-8, 6,0, 12,12,
                4,0, 10,-12, 8,14, 6,0, 10,-6, 8,8, 0,0),
     List().add(6,0, 8,-15, 4,0, 8,15, 6,-10, 6,10, 8,0, 10,-14,
-               6,0, 6,15, 6,-15, 8,0, 12,12, 8,-8, 0,0))
+               6,0, 6,15, 6,-15, 8,0, 12,12, 8,-8, 0,0),
+    // neon canyon: tight S-bends
+    List().add(6,0, 6,12, 6,-12, 4,0, 10,15, 6,0, 8,-15, 4,8, 4,-8, 6,0,
+               10,12, 6,-10, 8,0, 8,-14, 6,10, 0,0),
+    // moss moon: long fast sweepers
+    List().add(12,0, 16,6, 8,0, 16,-7, 10,0, 14,9, 8,0, 16,-5, 0,0))
 .function curveList(segs) {
     .var cl = List()
     .var used = 0
@@ -845,15 +905,33 @@ thmHi:       .fill 3, >[themes+32*i]
     }
     .return cl
 }
+// per track: the objects per step (128 bytes), then the curve as (steps, curve) segments
+.function segBytes(segs) {
+    .var out = List()
+    .var used = 0
+    .for (var k=0; k<segs.size()-2; k+=2) .eval used = used + segs.get(k)
+    .for (var k=0; k<segs.size(); k+=2) {
+        .var n = k == segs.size()-2 ? 128 - used : segs.get(k)
+        .if (n > 0) .eval out.add(n, segs.get(k+1) & $ff)
+    }
+    .return out.add(0)
+}
+.var trkAdr = List()
+.var segAdr = List()
 trackData:
-.for (var t=0; t<3; t++) {
+.for (var t=0; t<NTRACKS; t++) {
     .var cl = curveList(trackSegs.get(t))
     .if (cl.size() != 128) .error "track " + t + " is " + cl.size() + " steps"
-    .fill 128, cl.get(i) & $ff
+    .eval trkAdr.add(*)
     .fill 128, objAt(i, cl)
+    .eval segAdr.add(*)
+    .var sb = segBytes(trackSegs.get(t))
+    .fill sb.size(), sb.get(i)
 }
-trkLo:       .fill 3, <[trackData+256*i]
-trkHi:       .fill 3, >[trackData+256*i]
+trkLo:       .fill NTRACKS, <trkAdr.get(i)
+trkHi:       .fill NTRACKS, >trkAdr.get(i)
+segLo:       .fill NTRACKS, <segAdr.get(i)
+segHi:       .fill NTRACKS, >segAdr.get(i)
 
 // ---------------------------------------------------------------------
 //  Title music: lead (pulse), arpeggio (triangle), bass (saw); 64 steps
@@ -1053,6 +1131,18 @@ tBass:       .fill 64, bassPat.get(i&7) < 0 ? 0 : mRoot.get(floor(i/8)) + bassPa
 :centerText(23, "PRESS FIRE TO RACE", 7)
 :centerText(24, "JOYSTICK IN PORT 2", 11)
 
-titleScr:    .fill 1000, tScr.get(i)
+.var rle = List()
+.for (var i=0; i<1000; ) {
+    .var j = i
+    .while (j < 1000 && tScr.get(j) == tScr.get(i) && j-i < 255) .eval j++
+    .if (j-i >= 4 || tScr.get(i) == $ff) {
+        .eval rle.add($ff, j-i, tScr.get(i))
+        .eval i = j
+    } else {
+        .eval rle.add(tScr.get(i))
+        .eval i++
+    }
+}
+titleRle:    .fill rle.size(), rle.get(i)
 
 .assert "front end fits below the big tables", * <= $c000, true

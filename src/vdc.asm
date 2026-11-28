@@ -243,9 +243,8 @@ vdcTrack: {
 !:      jsr vdcClear
         vtext(0, 0, vtHead, 80, VA_REV+3)
         // track name: the HUD message of this track
-        lda trackNo
-        clc
-        adc #M_TRACK1
+        ldx trackNo
+        lda trkMsg,x
         tax
         lda msgLo,x
         sta vp
@@ -284,11 +283,21 @@ vdcTrack: {
 mp:     sty vi
         lda (vm),y
         sta vAdr
+        tya                     // the high byte: a nibble, two per byte
+        lsr
+        tay
         lda (vm2),y
+        bcc !+
+        lsr
+        lsr
+        lsr
+        lsr
+!:      and #$0f
         sta vAdr+1
-        tya
+        lda vi
         lsr                     // odd points: between two steps
         bcs half
+        tya
         jsr cellOf
         jmp put
 half:   lda #$20
@@ -571,7 +580,9 @@ pointAdr: {
         tay
         lda (vm),y
         sta vAdr
+        ldy vt                  // even point: the low nibble of byte "step"
         lda (vm2),y
+        and #$0f
         sta vAdr+1
         rts
 }
@@ -720,14 +731,15 @@ vAdr:        .word 0
 }
 *=VSTAGEB "VDC maps (run at $E800)"
 .pseudopc VHIGHB {
+// per track: 256 low bytes, then the high bytes (0-7) as nibbles, two per byte
 vMaps:
-.for (var t=0; t<3; t++) {
+.for (var t=0; t<NTRACKS; t++) {
     .var a = mapOf(curveList(trackSegs.get(t)))
     .fill 256, <a.get(i)
-    .fill 256, >a.get(i)
+    .fill 128, floor(a.get(2*i)/256) + 16*floor(a.get(2*i+1)/256)
 }
-mapPLo:      .fill 3, <[vMaps+512*i]
-mapPHi:      .fill 3, >[vMaps+512*i]
+mapPLo:      .fill NTRACKS, <[vMaps+384*i]
+mapPHi:      .fill NTRACKS, >[vMaps+384*i]
 }
 .assert "VDC maps fit their block", * <= VSTAGEB+$800, true
 
