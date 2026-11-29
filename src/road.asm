@@ -12,8 +12,8 @@
 //  Drawing: every road row that changed is drawn into the back buffer in
 //  every frame, so the screen always shows one whole road. When a frame
 //  needs more time, the swap simply waits; rows are never left behind.
-//  Rows 1-12 have slanted edges (pre-built slope characters, 4 steps of
-//  2 raster lines per row); row 0, at the horizon, is flat.
+//  Every row has slanted edges (pre-built slope characters, 4 steps of
+//  2 raster lines per row): grass, a thin white line, asphalt.
 // =====================================================================
 .label gxL      = $c8           // shift * 512 at the current boundary (16-bit signed)
 .label gxH      = $c9
@@ -21,18 +21,21 @@
 .label gdH      = $cb
 .label gk       = $cc           // the curve of the current row (signed)
 .label gt       = $cd
-.const H0       = 3             // row 0: half the road and the rumble strip
-.const W0       = 1
 
 // --- road centre and edges at the 14 row boundaries -------------------
 roadGeom: {
         // the camera's sideways position: ps[b] = camX * scale(b)
-        lda camX
+        lda camX                // camX/2 + 32, 0..63
         cmp #$80
         ror
         clc
-        adc #64
-        ldx #0
+        adc #32
+        bpl !+
+        lda #0
+!:      cmp #64
+        bcc !+
+        lda #63
+!:      ldx #0
         stx ptrP+1
         .for (var i=0; i<4; i++) { asl; rol ptrP+1 }
         sta ptrP
@@ -136,12 +139,10 @@ kOk:    // over the 8 lines of the row: x += 8*dx + 36*k, dx += 8*k
 !:      rts
 }
 
-// boundary X: centre = 80 + x/512 - ps[X];
+// boundary X: centre = 80 + x/256 - ps[X];
 // bChg = changed since this buffer showed the road
 setB: {
-        lda gxH
-        cmp #$80
-        ror
+        lda gxH                 // x / 256: the shift in multicolour pixels
         ldy #0
         ora #0
         bpl !+
@@ -184,11 +185,7 @@ same:   rts
 
 // --- the road rows of the back buffer ---------------------------------
 roadRows: {
-        lda bChg
-        ora bChg+1
-        beq !+
-        jsr row0
-!:      ldx #NROWS-1
+        ldx #NROWS-1
 rl:     stx rowI
         lda bChg,x
         ora bChg+1,x
@@ -319,124 +316,287 @@ g3:     lda nLs
         sta oRs,x
         lda nRe
         sta oRe,x
-        // dashed centre line: a stripe in the rumble colour, so it moves
-        // with the bands; only inside the road, from row 3 on
-        ldx rowI
-        lda bCLo,x
-        clc
-        adc bCLo+1,x
-        sta tLo
-        lda bCHi,x
-        adc bCHi+1,x
-        cmp #$80
-        ror
-        ror tLo                 // centre of the row (multicolour pixels)
-        cmp #0
-        bne clNone
-        lda tLo
-        lsr
-        lsr
-        sta zx1                 // its cell
-        cmp nLe
-        bcc clNone
-        cmp nRs
-        bcs clNone
-        txa
-        asl
-        asl
-        sta tmp
-        lda tLo
-        and #3
-        ora tmp
-        tay
-        lda clCode,y
-        cmp #$ff
-        beq clNone
-        ldy zx1
-        sta (rowPtr),y
-        jmp clOld
-clNone: lda #$ff
-        sta zx1
-clOld:  ldx oi                  // the old one back to road
-        ldy oCl,x
-        cpy zx1
-        beq next
-        cpy nLe
-        bcc clSet
-        cpy nRs
-        bcs clSet
-        lda #$55
-        sta (rowPtr),y
-clSet:  lda zx1
-        sta oCl,x
 next:   ldx rowI
         dex
-        beq !+
+        bmi !+
         jmp rl
 !:      rts
 }
 
-// row 0 (the horizon): flat edges at the middle of the row, drawn whole
-row0: {
-        lda rowLo+12
-        sta rowPtr
-        lda rowHi+12
-        clc
-        adc backAdd
-        sta rowPtr+1
-        lda bCLo
-        clc
-        adc bCLo+1
-        sta cLo
-        lda bCHi
-        adc bCHi+1
-        cmp #$80
-        ror
-        sta cHi
-        ror cLo
-        ldx #3
-eg:     lda cLo
-        clc
-        adc r0Ofs,x
-        sta eLo
-        lda cHi
-        adc r0OfsH,x
-        sta eHi
-        jsr clamp
-        sta r0E,x               // L0, L1, R0, R1 (then 160)
-        dex
-        bpl eg
-        lda #0
-        sta zx0
-        ldx #0
-sp:     stx gt
-        lda r0E,x
-        sta zx1
-        lda r0Pat,x
-        sta pat
-        jsr span                // (uses X)
-        lda zx1
-        sta zx0
-        ldx gt
-        inx
-        cpx #5
-        bne sp
-        rts
-}
-r0Ofs:       .byte <[-H0-W0], <[-H0], H0, H0+W0
-r0OfsH:      .byte $ff, $ff, 0, 0
-r0Pat:       .byte $00, $aa, $55, $aa, $00
-r0E:         .byte 0, 0, 0, 0, 160
-
-// centre line character per row*4 + pixel: 1 pixel wide far, 2 nearer
-.function clCodeOf(r, p) {
-    .if (r < 3) .return $ff
-    .if (rowBand(r) == 0) .return CL0 + p
-    .return [rowBand(r) == 1 ? CL1 : CL2] + min(p, 2)
-}
-clCode:      .fill 13*4, clCodeOf(floor(i/4), mod(i, 4))
-halfW:       .fill 13, round(64*bScale(i)) + rowW(i)   // half road + rumble at the top of row i
-dHalf:       .fill 13, round(64*bScale(i+1)) - round(64*bScale(i))
+halfW:       .fill 13, round(HALFW*bScale(i)) + rowW(i)   // half road + edge line at the top of row i
+dHalf:       .fill 13, round(HALFW*bScale(i+1)) - round(HALFW*bScale(i))
 // distance of the middle of each road row: KZ / (line + 1)
 rowDL:       .fill NROWS, <round(KZ/[8*i+5])
 rowDH:       .fill NROWS, >round(KZ/[8*i+5])
+
+// =====================================================================
+//  The map (sprite 6, top right) with a dot for the kart, and the start
+//  light (sprite 7, before the start and at GO). Alone on the track only:
+//  in a network game the multiplexer needs sprites 4-7.
+// =====================================================================
+.const MAPSX    = 24+320-48-6   // the map sprite (expanded): screen position
+.const MAPSY    = 70
+.const LIGHTX   = 24+160-24
+.const LIGHTY   = 68
+mapSprites: {
+        lda netMode
+        beq !+
+        rts
+!:      ldx shBase
+        lda #<MAPSX
+        sta shadow+12,x
+        lda #MAPSY
+        sta shadow+13,x
+        lda #15
+        sta shadow+26,x
+        lda #MAPPTR
+        sta shadow+30,x
+        lda msb
+        ora #$40
+        sta msb
+        lda expo
+        ora #$40
+        sta expo
+        lda ena
+        ora #$c0
+        sta ena
+        // sprite 7: the start light, or the kart's dot on the map
+        lda gameMode
+        beq dot
+        lda raceState
+        bne green
+        ldy #0                  // lamps lit: 0 above 150 ticks, then 1, 2, 3
+        lda cntT
+        cmp #151
+        bcs lamps
+        iny
+        cmp #101
+        bcs lamps
+        iny
+        cmp #51
+        bcs lamps
+        iny
+lamps:  lda #2                  // red
+        bne light
+green:  cmp #1
+        bne dot
+        lda timeS               // the first second after GO: all green
+        bne dot
+        ldy #4
+        lda #5
+light:  sta shadow+27,x
+        lda #<LIGHTX
+        sta shadow+14,x
+        lda #LIGHTY
+        sta shadow+15,x
+        lda msb
+        and #$7f
+        sta msb
+        lda expo
+        ora #$80
+        sta expo
+        jmp frame
+dot:    lda zLo                 // the kart's step: (z + CAMOFS) >> 6
+        clc
+        adc #CAMOFS
+        sta tLo
+        lda zHi
+        adc #0
+        sta tHi
+        lda tLo
+        asl
+        rol tHi
+        asl
+        rol tHi
+        lda tHi
+        and #127
+        tay
+mx:     lda mapX,y              // (the current track: set by mapTrack)
+        clc
+        adc #<[MAPSX-2]
+        sta shadow+14,x
+        lda #0
+        adc #>[MAPSX-2]
+        beq !+
+        lda msb
+        ora #$80
+        sta msb
+!:
+my:     lda mapY,y
+        clc
+        adc #MAPSY-2
+        sta shadow+15,x
+        lda #7                  // yellow: it stands out on the grey map
+        sta shadow+27,x
+        ldy #5
+frame:  lda #LIGHTPTR
+        sta shadow+31,x
+        cpy lightNow            // a new picture: copy it into the sprite
+        beq !+
+        sty lightNow
+        lda lightLo,y
+        sta src+1
+        lda lightHi,y
+        sta src+2
+        ldy #62
+src:    lda $ffff,y
+        sta LIGHTSPR,y
+        dey
+        bpl src
+!:      rts
+}
+lightNow:    .byte $ff
+lightLo:     .fill 6, <[lightFrames+63*i]
+lightHi:     .fill 6, >[lightFrames+63*i]
+
+// the track's map into the map sprite, and the tables for the dot
+mapTrack: {
+        ldx trackNo
+        lda mapSL,x
+        sta src+1
+        lda mapSH,x
+        sta src+2
+        ldy #62
+src:    lda $ffff,y
+        sta MAPSPR,y
+        dey
+        bpl src
+        lda mapXL,x
+        sta mapSprites.mx+1
+        lda mapXH,x
+        sta mapSprites.mx+2
+        lda mapYL,x
+        sta mapSprites.my+1
+        lda mapYH,x
+        sta mapSprites.my+2
+        lda #$ff
+        sta lightNow
+        rts
+}
+mapSL:       .fill NTRACKS, <[mapSpr+63*i]
+mapSH:       .fill NTRACKS, >[mapSpr+63*i]
+mapXL:       .fill NTRACKS, <[mapX+128*i]
+mapXH:       .fill NTRACKS, >[mapX+128*i]
+mapYL:       .fill NTRACKS, <[mapY+128*i]
+mapYH:       .fill NTRACKS, >[mapY+128*i]
+
+
+// =====================================================================
+//  The start/finish line: a white band across the asphalt, made with the
+//  colour list ($d022 = white between two raster lines). In: X = the end
+//  of this buffer's colour list (its terminator).
+// =====================================================================
+.const SLDEEP   = 24            // how deep the line is (units of distance)
+startLine: {
+        stx gt                  // the end of the list
+        // distance to the line: (CAMOFS - z) & $1fff (the kart crosses it at the lap)
+        lda #<CAMOFS
+        sec
+        sbc zLo
+        sta tLo
+        lda #>CAMOFS
+        sbc zHi
+        and #$1f
+        cmp #4                  // only nearer than 1024
+        bcs out
+        sta tHi
+        lda tLo
+        lsr tHi
+        ror
+        lsr tHi
+        ror
+        tay                     // D / 4
+        lda lnD4,y
+        cmp #NLINES
+        bcs out                 // too near (under the kart) or too far
+        cmp cutL
+        bcc out                 // behind a hill crest
+        sta zx0                 // first road line of the band
+        tya
+        sec
+        sbc #SLDEEP/4
+        bcc bottom
+        tay
+        lda lnD4,y
+        cmp #NLINES
+        bcc !+
+bottom: lda #NLINES             // to the bottom of the screen
+!:      cmp zx0
+        bne !+
+        adc #0                  // (C set) at least one line
+!:      sta zx1
+        // the end first: colours as they are at that line
+        cmp #NLINES
+        bcs top
+        tax
+        lda lineRas,x
+        jsr insert
+        lda L22-1,y             // the road colour from the entry before
+        sta L22,y
+top:    ldx zx0
+        lda lineRas,x
+        jsr insert
+        sty mL                  // the band's first entry
+        lda #1                  // white road, the ground as it is
+        sta L22,y
+        // entries inside the band: white road too
+        ldx zx1
+        lda lineRas,x
+        sta mR
+!:      iny
+        lda Lline,y
+        beq out
+        cmp mR
+        bcs out
+        lda #1
+        sta L22,y
+        bne !-
+out:    rts
+}
+
+// a new list entry at raster line A (sorted in): copies the colours of the
+// entry before it, out: Y = its index; gt = the end of the list
+insert: {
+        sta tmp2
+        ldx back
+        lda listBaseTab,x
+        tay
+!:      lda Lline,y             // the first entry below the line
+        beq found
+        cmp tmp2
+        beq !+
+        bcs found
+!:      iny
+        bne !--
+found:  sty tmp
+        ldx gt                  // move [Y, end] up by one
+!:      lda Lline,x
+        sta Lline+1,x
+        lda L21,x
+        sta L21+1,x
+        lda L22,x
+        sta L22+1,x
+        lda L23,x
+        sta L23+1,x
+        lda L18,x
+        sta L18+1,x
+        lda L16,x
+        sta L16+1,x
+        cpx tmp
+        beq !+
+        dex
+        bne !-
+!:      inc gt
+        ldy tmp
+        lda tmp2
+        sta Lline,y
+        lda L21-1,y
+        sta L21,y
+        lda L22-1,y
+        sta L22,y
+        lda L23-1,y
+        sta L23,y
+        lda #0
+        sta L18,y
+        rts
+}

@@ -1,13 +1,27 @@
 // Test build (-define SHOT): straight into a race on track SHOT_TRACK with a
-// scripted joystick, and a stop at the label shot_halt after HALT_AT race
-// ticks, so a tool can take a screenshot through VICE's remote monitor.
+// scripted joystick, and a stop at the label shot_halt after HALT_AT
+// ticks (counted from the countdown), so a tool can take a screenshot through VICE's remote monitor.
 //   pattern 0: full throttle, hard right and hard left for 32 ticks each
 //   pattern 1: full throttle, the demo's autopilot steers
 .const SHOT_TRACK = cmdLineVars.containsKey("SHOT_TRACK") ? cmdLineVars.get("SHOT_TRACK").asNumber() : 0
 .const SHOT_PAT = cmdLineVars.containsKey("SHOT_PAT") ? cmdLineVars.get("SHOT_PAT").asNumber() : 0
 .const HALT_AT = cmdLineVars.containsKey("HALT_AT") ? cmdLineVars.get("HALT_AT").asNumber() : 1000
-*=$3b00 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
+*=$3d40 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
 shotStart: {
+#if SHOTMENU
+        lda $dd00               // the choice screen only (to look at it)
+        ora #3
+        sta $dd00
+        lda #$14
+        sta $d018
+        lda #0
+        sta $d020
+        sta $d021
+        jsr musicInit
+        lda #2
+        sta chosen
+        jsr chooseRace
+#endif
 #if PROF
         lda #$ff
         sta $dd04
@@ -26,18 +40,8 @@ shotStart: {
 // joystick for this tick (active high), counts the race ticks
 shotJoy: {
         lda gameMode
-        bne !+
-        inc shotT               // the demo: just count
-        bne idle
-        inc shotT+1
-        bne idle
-!:      lda raceState
-        cmp #1
-        bne idle
-        inc shotT
-        bne !+
-        inc shotT+1
-!:      lda shotT               // ticks / 16 picks the steering
+        beq idle                // the demo drives itself
+        lda shotT               // ticks / 16 picks the steering
         lsr
         lsr
         lsr

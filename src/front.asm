@@ -6,7 +6,7 @@
 //  Imported at the end of race.asm; lives after the slope tables.
 // =====================================================================
 
-*=$abd0 "Front end"
+*=$a400 "Front end"
 
 .const TSCR = $0400             // title screen (bank 0)
 
@@ -32,9 +32,12 @@ title: {
         lda #0
         sta $d020
         sta $d021
-        lda quitReq             // fire in the demo: straight into a game
+        lda quitReq             // fire in the demo: straight to the choice of race
         cmp #2
-        beq play
+        bne !+
+        jsr musicInit
+        jmp play
+!:
         lda gameMode            // a game just ended: a high score?
         beq !+
         lda #0
@@ -60,6 +63,7 @@ loop:   jsr vsync
         bne cnt
 play:   lda #1
         sta gameMode
+        jsr chooseRace
         jmp go
 up:     lda #0
         sta fireLock
@@ -78,8 +82,168 @@ go:     lda #0
         sta quitReq
         jsr silence
         jsr initGame
-        jmp beginRace
+        lda gameMode            // one track chosen: only that one
+        beq !+
+        ldx chosen
+        beq !+
+        dex
+        stx trackNo
+        stx lastTrack
+        jsr vdcTrack
+        jsr setupTrack
+!:      jmp beginRace
 }
+
+// ---------------------------------------------------------------------
+//  The choice of race: the cup (all five tracks) or one track
+// ---------------------------------------------------------------------
+.const CHROW = 8                // the first choice's row (one row apart: 2)
+chooseRace: {
+        lda #$0b
+        sta $d011
+        ldx #0
+!:      lda #$20
+        sta TSCR,x
+        sta TSCR+$100,x
+        sta TSCR+$200,x
+        sta TSCR+$2e8,x
+        lda #15
+        sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $dae8,x
+        inx
+        bne !-
+        ldx #chHead2-chHead-1
+!:      lda chHead,x
+        sta TSCR+4*40+[40-[chHead2-chHead]]/2,x
+        lda #1
+        sta $d800+4*40+[40-[chHead2-chHead]]/2,x
+        dex
+        bpl !-
+        ldx #chFoot2-chFoot-1
+!:      lda chFoot,x
+        sta TSCR+22*40+[40-[chFoot2-chFoot]]/2,x
+        lda #11
+        sta $d800+22*40+[40-[chFoot2-chFoot]]/2,x
+        dex
+        bpl !-
+        ldx #0                  // the six choices, 20 characters each
+        ldy #0
+ch:     lda chRowLo,y
+        sta dst
+        lda chRowHi,y
+        sta dst+1
+        sty tmp
+        ldy #0
+!:      lda chText,x
+        sta (dst),y
+        inx
+        iny
+        cpy #20
+        bne !-
+        ldy tmp
+        iny
+        cpy #6
+        bne ch
+        lda #$1b
+        sta $d011
+        lda #1
+        sta fireLock
+        lda #0
+        sta repT
+loop:   jsr vsync
+        jsr musicPlay
+        // the chosen one in yellow with a marker
+        ldy #5
+mk:     lda chRowLo,y
+        sta dst
+        lda chRowHi,y
+        clc
+        adc #>[$d800-TSCR]
+        sta dst+1
+        lda #15
+        cpy chosen
+        bne !+
+        lda #7
+!:      sty tmp
+        ldy #19
+!:      sta (dst),y
+        dey
+        bpl !-
+        ldy tmp
+        lda chRowLo,y
+        sec
+        sbc #2
+        sta dst
+        lda chRowHi,y
+        sbc #0
+        sta dst+1
+        lda #$20
+        cpy chosen
+        bne !+
+        lda #$3e                // >
+!:      ldy #0
+        sta (dst),y
+        ldy tmp
+        dey
+        bpl mk
+        jmp joy
+toL:    jmp loop
+joy:    // the joystick: up and down choose (repeating), fire takes it
+        lda $dc00
+        eor #$ff
+        and #$1f
+        bne !+
+        sta fireLock
+        sta repT
+        jmp loop
+!:      tax
+        and #$10
+        beq move
+        lda fireLock
+        bne toL
+        rts
+move:   lda repT
+        beq !+
+        dec repT
+        jmp loop
+!:      lda #10
+        sta repT
+        txa
+        and #$01
+        beq dn
+        dec chosen
+        bpl toL
+        lda #5
+        sta chosen
+        jmp loop
+dn:     txa
+        and #$02
+        beq toL
+        inc chosen
+        lda chosen
+        cmp #6
+        bcc toL
+        lda #0
+        sta chosen
+        jmp loop
+}
+chosen:      .byte 0
+chRowLo:     .fill 6, <[TSCR+[CHROW+2*i]*40+11]
+chRowHi:     .fill 6, >[TSCR+[CHROW+2*i]*40+11]
+.encoding "screencode_upper"
+chHead:      .text "CHOOSE YOUR RACE"
+chHead2:
+chFoot:      .text "UP AND DOWN TO CHOOSE, FIRE TO RACE"
+chFoot2:
+chText:      .text "CUP: ALL FIVE TRACKS"
+             .text "DUNE RUN            "
+             .text "ICE RIDGE           "
+             .text "LAVA RIFT           "
+             .text "NEON CANYON         "
+             .text "MOSS MOON           "
+
 
 // the C128 monitor code and maps: from their place in the file to $E000
 vdcCopy: {
@@ -484,9 +648,12 @@ setupTrack: {
         sta recP+1
         ldy #127
 !:      lda (recP),y
-        sta objT,y
+        ldx netMode             // alone: nothing on or beside the track for now
+        bne !+
+        lda #0
+!:      sta objT,y
         dey
-        bpl !-
+        bpl !--
         lda segLo,x             // the curve per step, from (steps, curve) segments
         sta recP
         lda segHi,x
@@ -504,7 +671,8 @@ sg:     lda (recP),y
         dec tmp
         bne !-
         jmp sg
-sd:     // the road's curve: the sum of 4 steps (j-2..j+1) / 2, so bends fade in
+sd:     jsr mapTrack            // the map sprite and the dot's positions
+        // the road's curve: the sum of 4 steps (j-2..j+1) / 2, so bends fade in
         ldx #0
 sm:     txa
         clc
@@ -553,6 +721,14 @@ sm:     txa
         dey
         dex
         bpl !-
+        // the edge lines are %10 = $d023: one colour per track on the road
+        ldx trackNo
+        lda lineCol,x
+        sta stCol+2
+        sta stCol+5
+        sta fix23+5
+        sta fix23+6
+        sta fix23+7
         rts
 }
 
@@ -878,6 +1054,8 @@ trkMsg:      .byte 0, 1, 2, 17, 18     // the message with each track's name
 //  Colour themes: fix21, fix22, fix23 (8 each), stripes A/B (ground,
 //  road, rumble: flat ground and road, only the rumble alternates), far land behind a crest, dune colour RAM
 // ---------------------------------------------------------------------
+// per track: the colour of the white edge lines (red on the snow)
+lineCol:     .byte 1, 2, 7, 3, 1
 stCol:       .byte 8, 12, 2, 8, 12, 1
 farCol:      .byte 9
 duneCol:     .byte 15
@@ -911,21 +1089,20 @@ thmLo:       .fill NTRACKS, <[themes+32*i]
 thmHi:       .fill NTRACKS, >[themes+32*i]
 
 // ---------------------------------------------------------------------
-//  The three tracks: (length in 64-unit steps, curve); the last segment
+//  The five kart circuits: (length in 64-unit steps, curve); the last segment
 //  fills the lap to 128 steps
 // ---------------------------------------------------------------------
 .var trackSegs = List().add(
-    List().add(8,0, 10,8, 6,0, 12,-12, 4,0, 8,14, 10,-6, 6,0,
-               12,10, 8,0, 10,-14, 6,4, 8,0, 10,-8, 0,0),
-    List().add(10,0, 6,10, 4,0, 10,-14, 6,6, 8,-8, 6,0, 12,12,
-               4,0, 10,-12, 8,14, 6,0, 10,-6, 8,8, 0,0),
-    List().add(6,0, 8,-15, 4,0, 8,15, 6,-10, 6,10, 8,0, 10,-14,
-               6,0, 6,15, 6,-15, 8,0, 12,12, 8,-8, 0,0),
+    // dune run: easy and flowing
+    List().add(6,0, 6,10, 4,0, 6,-8, 4,0, 8,14, 6,0, 5,-12, 5,12, 6,0, 8,10, 4,0, 6,-14, 5,0, 8,16, 0,0),
+    // ice ridge: two hairpins
+    List().add(8,0, 8,16, 3,0, 5,-10, 5,10, 6,0, 8,16, 4,0, 6,-12, 4,0, 7,12, 5,0, 6,-8, 6,14, 0,0),
+    // lava rift: technical
+    List().add(5,0, 4,14, 3,-14, 4,0, 7,16, 4,0, 5,-12, 5,12, 3,0, 6,16, 4,-10, 4,0, 8,14, 4,0, 5,-16, 4,0, 8,12, 0,0),
     // neon canyon: tight S-bends
-    List().add(6,0, 6,12, 6,-12, 4,0, 10,15, 6,0, 8,-15, 4,8, 4,-8, 6,0,
-               10,12, 6,-10, 8,0, 8,-14, 6,10, 0,0),
-    // moss moon: long fast sweepers
-    List().add(12,0, 16,6, 8,0, 16,-7, 10,0, 14,9, 8,0, 16,-5, 0,0))
+    List().add(6,0, 5,12, 5,-12, 5,12, 4,0, 8,16, 4,0, 5,-14, 5,14, 4,0, 7,16, 4,0, 6,-12, 6,12, 0,0),
+    // moss moon: fast sweepers and one hairpin
+    List().add(10,0, 12,8, 6,0, 8,-6, 6,0, 9,16, 6,0, 10,10, 5,0, 8,-8, 6,0, 10,12, 0,0))
 .function curveList(segs) {
     .var cl = List()
     .var used = 0
@@ -1178,3 +1355,31 @@ tBass:       .fill 64, bassPat.get(i&7) < 0 ? 0 : mRoot.get(floor(i/8)) + bassPa
 titleRle:    .fill rle.size(), rle.get(i)
 
 .assert "front end fits below the big tables", * <= $c000, true
+
+// the track maps (tools/trackmap.py) and the start light (road.asm)
+#import "gen/maps.asm"
+// start light (hires 24 x 21, shown expanded): a row of three lamps;
+// lit = a filled disc, dark = a ring. Frames: 0-3 red lamps lit, 4 all
+// (green), 5 the kart's dot for the map
+.function lampOn(x, y, n) {
+    .for (var l=0; l<3; l++) {
+        .var cx = 5 + 7*l
+        .var d = sqrt(pow(x-cx, 2) + pow(y-9, 2))
+        .if (d <= 3.1) .return [l < n || d >= 2.2] ? 1 : 0
+    }
+    .if ((y == 4 || y == 14) && x >= 1 && x <= 22) .return 1        // housing
+    .if ((x == 1 || x == 22) && y >= 4 && y <= 14) .return 1
+    .if (y > 14 && y <= 20 && x >= 11 && x <= 12) .return 1        // post
+    .return 0
+}
+.function lightByte(f, y, b) {
+    .var v = 0
+    .for (var x=0; x<8; x++) {
+        .var p = 0
+        .if (f < 5) .eval p = lampOn(b*8+x, y, f==4 ? 3 : f)
+        else .eval p = [b == 0 && y < 5 && x < 5 && abs(x-2)+abs(y-2) < 4] ? 1 : 0   // the dot: 5 x 5
+        .eval v = v*2 + p
+    }
+    .return v
+}
+lightFrames: .fill 6*63, lightByte(floor(i/63), floor(mod(i,63)/3), mod(i,3))

@@ -22,6 +22,7 @@
 .const FOGL     = 40            // stripes start at this road line
 .const NROWS    = 13
 .const CAMOFS   = 79            // player craft sits this far ahead of the camera
+.const HALFW    = 44            // half the road at the kart (multicolour pixels)
 .const CAMFREE  = 56            // the camera follows the kart only beyond this sideways distance
 .const FRAMELINE = 252          // raster line of the frame IRQ (after the road)
 .const D18DELAY = 4             // delay loop before a charset switch (tuned)
@@ -31,10 +32,6 @@
 .const FX_MID   = 3
 .const FX_NEAR  = 4
 .const FX_ROAD  = 5
-// centre line characters after the slope codes (band 0: 4, bands 1 and 2: 3)
-.const CL0 = 228
-.const CL1 = 253
-.const CL2 = 221
 // slope charsets: road rows 1-4, 5-8, 9-12 (row 0 uses the flat charset)
 .label SLOPECS0 = $6800
 .label SLOPECS1 = $7000
@@ -90,7 +87,6 @@
 .label oLe      = $64e0         //   right edge cells [oRs,oRe) as last drawn
 .label oRs      = $6500
 .label oRe      = $6520
-.label oCl      = $67a0         // per buffer/row: centre line cell as drawn ($ff none), 2 x 16
 .label L18      = $6580         // colour list: $d018 value (0 = keep), 2 x 64
 // multiplexer: object "uses" (one pair of sprites at one height), 2 x 8,
 // and the raster events that reload a slot, sorted by line (2 x 8)
@@ -312,6 +308,10 @@
 .label finCnt   = $ceec
 .label kState   = $cf00         // per kart 32 bytes: the zero page below while it is not ticked
 
+.label MAPSPR   = $6d40         // the track map sprite (codes 168-175 of slope charset 0)
+.const MAPPTR   = [MAPSPR-$4000]/64
+.label LIGHTSPR = $7dc0         // start light / map dot (codes 184-191 of slope charset 2)
+.const LIGHTPTR = [LIGHTSPR-$4000]/64
 .label PBUF     = $7f00         // 4 of the player's sprites (kart.asm)
 .label OPPTURN2 = $6f40         // 3 more turned opponent sprites, after the slope charset 0 codes
 .const STEERACC = 40            // steering: velocity change per tick
@@ -360,6 +360,9 @@
 .const M_DEMO   = 16
 
 #import "kart.asm"                // the kart drawing (no code)
+#if SHOT
+.const SHOT_Z = cmdLineVars.containsKey("SHOT_Z") ? cmdLineVars.get("SHOT_Z").asNumber() : 0
+#endif
 
 // =====================================================================
 BasicUpstart2(start)
@@ -446,7 +449,10 @@ beginRace:
         sta $d018
 
         lda #$fc                // all sprites multicolour, but the kart's hires layer
-        sta $d01c
+        ldx netMode             // (and alone: the map and the start light)
+        bne !+
+        lda #$3c
+!:      sta $d01c
         sta evLine              // no sprite events yet
         sta evLine+8
         sta sprLine
@@ -477,8 +483,6 @@ beginRace:
         sta oRs,x
         lda #40
         sta oRe,x
-        lda #$ff
-        sta oCl,x
         dex
         bpl !-
         lda #$ff
@@ -1007,8 +1011,11 @@ initKart: {
         sta gateFl
         sta hopT
         sta lastStep
+        lda #0                  // alone: the clock counts up from 0
+        ldy netMode
+        beq !+
         lda #TIME0
-        sta timeS
+!:      sta timeS
         lda #50
         sta timeF
         lda #0
@@ -1024,6 +1031,15 @@ initKart: {
         sta pvHi
         sta curve
         sta curveTk
+#if SHOT
+        lda #<SHOT_Z            // the test build may start elsewhere on the lap
+        clc
+        adc zLo
+        sta zLo
+        lda #>SHOT_Z
+        adc #0
+        sta zHi
+#endif
         rts
 }
 
@@ -1032,6 +1048,12 @@ initKart: {
 // =====================================================================
 tick: {
         inc tickCnt
+#if SHOT
+        inc shotT               // the test build counts every tick
+        bne !+
+        inc shotT+1
+!:
+#endif
         jsr flow                // countdown, finish, demo: C set = no race tick
         bcc !+
         rts
@@ -1117,9 +1139,11 @@ kartRun: {
         beq out
         cmp #2
         bne sw
+        lda netMode             // alone: the clock was the race time, done at once
+        beq !+
         lda timeS
         bne sw
-        inc doneCnt
+!:      inc doneCnt
         jmp sw
 out:    lda netMode
         beq sw
@@ -1132,6 +1156,8 @@ kTick: {
         lda rs
         cmp #2
         bne kt1
+        lda netMode             // alone: the clock shows the race time, no points
+        beq kt1
         lda timeS
         beq kt1
         lda tickCnt
@@ -1203,7 +1229,21 @@ tRun:   lda rs                  // the clock only runs while racing
         bne tOk
         lda #50
         sta timeF
+        lda netMode             // alone on the track: the clock counts up, no time limit
+        bne tDown
+        lda timeS
+        cmp #$99
+        beq tOk
         php
+        sei
+        sed
+        clc
+        adc #1
+        sta timeS
+        cld
+        plp
+        jmp tOk
+tDown:  php
         sei
         sed
         lda timeS
@@ -1288,7 +1328,7 @@ noAcc:  lda joy
 coast:  lda #$03
         jsr slowDown
 spdOk:
-        // --- off road: |px| >= 62 brakes hard (not in the air)
+        // --- off road: |px| > HALFW+2 brakes hard (not in the air)
         lda jumpT
         bne onRoad
         lda pxHi
@@ -1296,7 +1336,7 @@ spdOk:
         eor #$ff
         clc
         adc #1
-!:      cmp #62
+!:      cmp #HALFW+3
         bcc onRoad
         lda spdHi
         cmp #2
@@ -1406,10 +1446,50 @@ tDone:  sta tLo
         lda skyHi
         adc tHi
         sta skyHi
-        // centrifugal: px -= t*2 (in 1/256 px): about a third of full steering
-        asl tLo
-        rol tHi
-        lda pxLo
+        // centrifugal: grows with the square of the speed. At top speed in a
+        // sharp curve it beats full steering: brake before the bend.
+        // f = |curve| * sq(speed) (1/256 px per tick), sq(5) = 38
+        lda spdLo
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        sta tLo
+        lda spdHi
+        asl
+        asl
+        asl
+        ora tLo                 // speed * 8 (0..55)
+        tax
+        lda #0
+        sta tLo
+        sta tHi
+        lda curve
+        bpl !+
+        eor #$ff
+        clc
+        adc #1
+!:      tay
+        beq fDone
+!:      lda tLo
+        clc
+        adc sqTab,x
+        sta tLo
+        bcc !+
+        inc tHi
+!:      dey
+        bne !--
+        lda curve               // the sign of the curve
+        bpl fDone
+        lda #0
+        sec
+        sbc tLo
+        sta tLo
+        lda #0
+        sbc tHi
+        sta tHi
+fDone:  lda pxLo
         sec
         sbc tLo
         sta pxLo
@@ -1508,9 +1588,14 @@ cDone:
         lda #HOPT
         sta hopT
 hopDone:
-        // --- opponents
+        // --- opponents (only in a network game for now: alone, the karts are far away)
         ldx #2
-oLoop:  // D = (oz - camz) & $1fff
+oLoop:  lda netMode
+        bne !+
+        lda #$1f
+        sta oDh,x
+        jmp noHit
+!:      // D = (oz - camz) & $1fff
         lda oZl,x
         sec
         sbc zLo
@@ -1568,7 +1653,10 @@ noHit:  dex
 
 // the computer's karts drive on at their own speed
 aiMove: {
-        ldx #3
+        lda netMode             // alone: no computer karts for now
+        bne !+
+        rts
+!:      ldx #3
 am:     lda kHum,x
         bne an
         lda kZf,x
@@ -1731,6 +1819,11 @@ initSeats: {
 // opponents' distance from the camera (also before the start)
 oppDist: {
         ldx #2
+!:      lda netMode             // alone: the computer's karts are far away
+        bne !+
+        lda #$1f
+        sta oDh,x
+        bne od
 !:      lda oZl,x
         sec
         sbc zLo
@@ -1739,8 +1832,8 @@ oppDist: {
         sbc zHi
         and #$1f
         sta oDh,x
-        dex
-        bpl !-
+od:     dex
+        bpl !--
         rts
 }
 
@@ -2108,6 +2201,47 @@ skip:   dex
 
         lda #$10                // fire: full throttle
         sta joy
+        // slow down for the sharpest curve in the next 6 steps
+        lda zLo
+        clc
+        adc #CAMOFS
+        sta tLo
+        lda zHi
+        adc #0
+        sta tHi
+        lda tLo
+        asl
+        rol tHi
+        asl
+        rol tHi
+        lda #0
+        sta t2Lo                // the largest |curve|
+        ldy #6
+cl:     inc tHi
+        lda tHi
+        and #127
+        tax
+        lda trackCurve,x
+        bpl !+
+        eor #$ff
+        clc
+        adc #1
+!:      cmp t2Lo
+        bcc !+
+        sta t2Lo
+!:      dey
+        bne cl
+        ldx t2Lo
+        lda spdHi
+        cmp vLim,x
+        bcc vOk
+        beq vCoast
+        lda #$02                // too fast: brake
+        sta joy
+        bne vOk
+vCoast: lda #0
+        sta joy
+vOk:
         // diff = px + v/32 - target (16-bit): where the kart will be soon
         lda pvLo
         sta t2Lo
@@ -2438,7 +2572,7 @@ sEnd:   lda tmp
         jsr swEntry
 !:      lda #0
         sta Lline,x
-        rts
+        jmp startLine           // (road.asm)
 }
 
 hideCols: {
@@ -3227,6 +3361,7 @@ drawSprites: {
         lda #0
         sta oppNext
         jsr drawObjects
+        jsr mapSprites
         ldx shBase
         lda msb
         sta shadow+16,x
@@ -4030,12 +4165,16 @@ bitTab:      .byte 1, 2, 4, 8, 16, 32, 64, 128
 // 1 in fix18 = a "late" entry: $d016 and the colours at the end of the line,
 // for the next char row (parallax strips and the road)
 // (the mountains' scroll is set in star row 7, which has no stars)
-fixLine:     .byte 92, 108, 124, 130, 138, HORIZON-2, HORIZON+7, HORIZON+39
+fixLine:     .byte 92, 108, 124, 130, 138, HORIZON-2, HORIZON-1, HORIZON+31
 fix21:       .byte 6, 4, 10, 11, 9, 8, 8, 8
 fix22:       .byte 11, 11, 11, 11, 11, 12, 12, 12
 fix23:       .byte 9, 9, 9, 8, 8, 10, 10, 10
 fix18:       .byte 0, 1, 0, 1, 1, 1, [[SLOPECS0-$4000]/$800]<<1, [[SLOPECS1-$4000]/$800]<<1
 
+// autopilot: the speed (spdHi) not to exceed for a curve of this size
+vLim:        .fill 17, i < 10 ? 7 : [i < 14 ? 4 : 3]
+// centrifugal force per unit of curve: 1.536 * (speed*8)^2 / 64 (speed 5: 38)
+sqTab:       .fill 64, round(1.536*i*i/64)
 rowLo:       .fill 25, <[SCREEN0+i*40]
 rowHi:       .fill 25, >[SCREEN0+i*40]
 
@@ -4254,6 +4393,14 @@ k45L:        .fill 65, <floor(4.5*[i-32])
 k45H:        .fill 65, >floor(4.5*[i-32])
 k8L:         .fill 65, <[8*[i-32]]
 k8H:         .fill 65, >[8*[i-32]]
+// road.asm (startLine): // road line for a distance 4*i+2 (NLINES: under the kart, $ff: beyond row 1)
+.function lnFor(i) {
+    .var l = round(KZ/[4*i+2]) - 1
+    .if (l >= NLINES) .return NLINES
+    .if (l < 8) .return $ff
+    .return l
+}
+lnD4:        .fill 256, lnFor(i)
 pShift:
 .for (var r=0; r<NROWS; r++) {
     .for (var k=0; k<128; k++) {
@@ -4717,17 +4864,18 @@ emitSprite(oShadow, 1.0)
 .assert "shadow sprite ends below the colour list", * <= $6000, true
 
 // =====================================================================
-//  Slanted road edges (rows 1-12): generated slope charsets and tables
+//  Slanted road edges (rows 0-12): generated slope charsets and tables
+//  An edge is grass (%00) | a white line (%10: $d023, one colour per track) | asphalt (%01)
 // =====================================================================
 .function bScale(b) { .return [8*b+1]/NLINES }          // scale at row boundary b
-.function rowW(r) { .return r<5 ? 1 : [r<9 ? 2 : 3] }    // rumble width per row
+.function rowW(r) { .return r<9 ? 1 : 2 }               // white edge line width per row
 // edge change per row the tables are built for (left side; right = mirrored)
-.var dLoL = List().add(0,-21,-21,-21,-20,-15,-14,-13,-13,-14,-13,-12,-11).lock()
-.var dHiL = List().add(0, 10, 10, 10,  9,  5,  4,  3,  3,  3,  2,  2,  1).lock()
+.var dLoL = List().add(-13,-14,-15,-15,-17,-17,-15,-15,-13,-12,-12,-10,-8).lock()
+.var dHiL = List().add(  6,  8,  9,  9, 11,  9,  9,  7,  7,  6,  4,  4, 3).lock()
 .function sideLo(r, s) { .return s==0 ? dLoL.get(r) : -dHiL.get(r) }
 .function sideHi(r, s) { .return s==0 ? dHiL.get(r) : -dLoL.get(r) }
-.for (var r=1; r<13; r++) .if (dHiL.get(r)-dLoL.get(r)+1 > 32) .error "slope range too wide for row " + r
-.function rowBand(r) { .return r<5 ? 0 : [r<9 ? 1 : 2] }
+.for (var r=0; r<13; r++) .if (dHiL.get(r)-dLoL.get(r)+1 > 32) .error "slope range too wide for row " + r
+.function rowBand(r) { .return r<4 ? 0 : [r<9 ? 1 : 2] }
 
 .define SL_CS, SL_POOL, SL_RECOFS, SL_SUBOFS {
     .var SL_CS = List()
@@ -4749,7 +4897,7 @@ emitSprite(oShadow, 1.0)
     .for (var r=0; r<13; r++) {
         .for (var s=0; s<2; s++) {
             .eval SL_SUBOFS.add(SL_RECOFS.size())
-            .if (r > 0) {
+            .if (true) {
                 .var band = rowBand(r)
                 .var h = codeMap.get(band)
                 .var w = rowW(r)
@@ -4778,10 +4926,10 @@ emitSprite(oShadow, 1.0)
                                     .var x = 4*j+p
                                     .var m = 0
                                     .if (s == 0) {
-                                        // left: grass | rumble | road
+                                        // left: grass | white line | road
                                         .eval m = x < xs.get(k) ? 0 : [x < xs.get(k)+w ? 2 : 1]
                                     } else {
-                                        // right: road | rumble | grass
+                                        // right: road | white line | grass
                                         .eval m = x < xs.get(k) ? 1 : [x < xs.get(k)+w ? 2 : 0]
                                     }
                                     .eval v = v*4 + m
@@ -4820,19 +4968,9 @@ emitSprite(oShadow, 1.0)
     }
     .eval SL_SUBOFS.add(SL_RECOFS.size())
     .for (var b=0; b<3; b++) .print "slope charset " + b + ": " + nextCode.get(b) + " codes"
-    .if (nextCode.get(0) > CL0 || nextCode.get(1) > CL1 || nextCode.get(2) > CL2) .error "no room for the centre line characters"
-    // road ($55) with pixels in the rumble colour (%10)
-    .for (var l=0; l<8; l++) {
-        .for (var p=0; p<4; p++) .eval SL_CS.set(CL0*8 + p*8 + l, $55 ^ [$c0 >> [2*p]])
-        .for (var p=0; p<3; p++) {
-            .var v = $55 ^ [$f0 >> [2*p]]
-            .eval SL_CS.set(2048 + CL1*8 + p*8 + l, v)
-            .eval SL_CS.set(4096 + CL2*8 + p*8 + l, v)
-        }
-    }
-    .if (nextCode.get(0) > [$6d80-SLOPECS0]/8) .error "slope charset 0 runs into the player's sprites"
+    .if (nextCode.get(0) > [MAPSPR-SLOPECS0]/8) .error "slope charset 0 runs into the map sprite"
     .if (nextCode.get(1) > [$75c0-SLOPECS1]/8) .error "slope charset 1 runs into the player's sprites"
-    .if (nextCode.get(2) > [$7e00-SLOPECS2]/8) .error "slope charset 2 runs into the player's sprites"
+    .if (nextCode.get(2) > [LIGHTSPR-SLOPECS2]/8) .error "slope charset 2 runs into the light sprite"
     .print "slope records: " + SL_RECOFS.size() + ", pool " + SL_POOL.size() + " bytes"
 }
 
@@ -4855,7 +4993,7 @@ emitSprite(oShadow, 1.0)
 
 *=$8000 "Slope tables"
 rowWT:       .fill 13, rowW(i)
-halfB:       .fill 14, round(64*bScale(i))
+halfB:       .fill 14, round(HALFW*bScale(i))
 dLoB:        .fill 26, sideLo(floor(i/2), i&1) + 128
 dHiB:        .fill 26, sideHi(floor(i/2), i&1) + 128
 subL:        .fill 26, <[slRecPairs + 2*SL_SUBOFS.get(i)]
@@ -4868,10 +5006,10 @@ hiBits:      .byte $00, $40, $80, $c0
     .if ([i&1] == 0) .return <adr
     .return >adr
 }
-.function psVal(k, b) { .return max(-128, min(127, round(2*[k-64]*bScale(min(b,13))))) }
+.function psVal(k, b) { .return max(-128, min(127, round(2*[k-32]*bScale(min(b,13))))) }
 .align $100
-psLoT:       .fill 128*16, psVal(floor(i/16), i&15) & $ff
-psHiT:       .fill 128*16, psSign(floor(i/16), i&15)
+psLoT:       .fill 64*16, psVal(floor(i/16), i&15) & $ff     // camX/2 + 32 (0..63)
+psHiT:       .fill 64*16, psSign(floor(i/16), i&15)
 slRecPairs:  .fill 2*SL_RECOFS.size(), recByte(i)
 slPool:      .fill SL_POOL.size(), SL_POOL.get(i)
 
