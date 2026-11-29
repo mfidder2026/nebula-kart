@@ -1,7 +1,7 @@
 # Nebula Kart
 
 A pseudo-3D kart racer for the Commodore 64, written in 6502 assembly (Kick Assembler).
-Karts race across five alien worlds at 50 frames per second, with parallax skies,
+Karts race across five alien worlds at a steady 25 frames per second, with parallax skies,
 hills, jumps, time gates and a sprite multiplexer for everything along the road.
 
 Nebula Kart has its own theme, characters and tracks. Classic arcade racers such as Buggy Boy
@@ -60,11 +60,18 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
 - **Road:**
   - The road is built from multicolour characters: every character code *is* its own 4-pixel
     pattern, so drawing a road row means writing bytes.
+  - Curves are built the way OutRun builds them (`src/road.asm`). The track is a list of
+    64-unit steps, each with a curve, smoothed over four steps so that bends fade in and out.
+    From the kart up to the horizon, each road row adds the curve at its own distance to a
+    slope, and the slope to a sideways shift. A bend first shows at the horizon and comes
+    towards you, and the road under the kart always points straight ahead.
   - Rows 1-12 have slanted edges, drawn with three generated slope character sets
     ([before and after](docs/road-before-after.png)).
-  - Only what changed since this buffer was last drawn is redrawn. The slanted rows are drawn
-    last in each frame, after the sky and the sprites; rows that miss a raster deadline wait
-    one frame. So a busy frame (all rivals close) draws fewer rows instead of dropping a frame.
+  - Every frame shows one whole road: all rows that changed are drawn into the back buffer
+    before it is shown. Only the cells that differ from what that buffer showed are written.
+  - The display swaps buffers on even frames only, so the game runs at a steady 25 frames per
+    second (two game ticks per frame). The raster interrupts for the stripes take about a
+    third of the CPU, so 50 complete frames per second do not fit.
   - A dashed centre line and narrow rumble strips use the same colour register, so both move
     with the stripes. The centre line characters sit after the slope codes in each set.
 - **Stripes and hills cost no drawing:** a raster interrupt changes `$d021`-`$d023` per line.
@@ -79,17 +86,23 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
   - Steering builds up a sideways velocity; reversing is twice as quick, and without steering
     it dies down.
   - The curve pushes the kart outwards with about a third of full steering.
-  - The camera follows the kart half way, so the kart moves across the screen.
+  - The camera stays put while the kart is on the road, as in Pitstop II: the kart moves
+    across the screen and steering costs no road drawing. Beyond 56 pixels from the centre
+    the camera follows.
 - **Sprites:**
-  - The kart is two unexpanded multicolour sprites (48 pixels wide), seen from behind: front tyres
-    high and small, big rear tyres with turning treads, the driver's helmet, tail lights and a shadow.
+  - The kart (`src/kart.asm`) is one drawing of 48 x 21 pixels, seen from behind: helmet,
+    front wheels, bodywork, big rear tyres with turning treads, a bumper with tail lights and
+    a shadow. The player's kart is four sprites: two hires sprites with the bodywork in the
+    racer's colour, over two multicolour sprites with the tyres, metal, lights and the black
+    outline. Gaps in the hires layer show the black below as fine panel lines.
   - The kart turns with you: when you steer, it shows its side in five poses (hard left, left,
     straight, right, hard right), following the sideways velocity.
   - Rival karts come in five sizes (two sprites near, one far away). Near rivals turn too: on
     the left of the screen you see their right side, on the right their left side. Roadside
     objects are never expanded.
-  - All poses sit in the video bank, partly in the unused codes at the end of two slope
-    character sets, so a pose change only changes a sprite pointer.
+  - The turned poses lean the top of the kart (helmet, front wheels) sideways. All poses sit in
+    the video bank, partly in the unused codes at the end of the slope character sets, so a
+    pose change only changes a sprite pointer.
 - **Sprite multiplexer** ([objects along the road](docs/roadside.png)):
   - Sprites 4-7 form two slots of a left/right pair. They are reused further down the screen
     for the rival karts, roadside objects, energy cells, pads, rocks, gates and the jump shadow.
@@ -142,11 +155,23 @@ or `....Commodore64_Gameserver`; without it, the disk gets the unpacked program.
 With `-Timing`, the border turns red while the CPU is busy, so you can see how much of each frame
 is left.
 
+Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Assembler):
+
+- `SHOT`: straight into a race on track `:SHOT_TRACK=n` with a scripted joystick
+  (`:SHOT_PAT=0`: full throttle, hard right and hard left in turn; `1`: the demo's autopilot).
+  After `:HALT_AT=n` race ticks the program stops at the label `shot_halt`, so a tool can take
+  a screenshot through VICE's remote monitor.
+- `PROF` (with `SHOT`): the longest and the total time of each part of the render in cycles
+  (CIA 2 timer A), and how many ticks each render took.
+
 ## Sources
 
 | File | What |
 |---|---|
-| `src/race.asm` | Road renderer, raster interrupts, sprite multiplexer, game tick, sound, HUD |
+| `src/race.asm` | Raster interrupts, sprite multiplexer, game tick, sound, HUD, sky |
+| `src/road.asm` | The road: OutRun-style curves and drawing the road rows |
+| `src/kart.asm` | The kart drawing and the sprites made from it |
+| `src/shot.asm` | Test build: scripted races, screenshots and timing |
 | `src/front.asm` | Title screen, music, high scores, game flow, the cup, colour themes, track layouts |
 | `src/vdc.asm` | The C128 80-column race monitor |
 | `src/netgame.asm`, `src/netgame.inc` | The network build (`-define NET`) for Commodore64_Gameserver |

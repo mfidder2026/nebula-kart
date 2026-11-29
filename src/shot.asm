@@ -1,0 +1,212 @@
+// Test build (-define SHOT): straight into a race on track SHOT_TRACK with a
+// scripted joystick, and a stop at the label shot_halt after HALT_AT race
+// ticks, so a tool can take a screenshot through VICE's remote monitor.
+//   pattern 0: full throttle, hard right and hard left for 32 ticks each
+//   pattern 1: full throttle, the demo's autopilot steers
+.const SHOT_TRACK = cmdLineVars.containsKey("SHOT_TRACK") ? cmdLineVars.get("SHOT_TRACK").asNumber() : 0
+.const SHOT_PAT = cmdLineVars.containsKey("SHOT_PAT") ? cmdLineVars.get("SHOT_PAT").asNumber() : 0
+.const HALT_AT = cmdLineVars.containsKey("HALT_AT") ? cmdLineVars.get("HALT_AT").asNumber() : 1000
+*=$3b00 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
+shotStart: {
+#if PROF
+        lda #$ff
+        sta $dd04
+        sta $dd05
+        lda #%00010001          // timer A: load, start, continuous, every cycle
+        sta $dd0e
+#endif
+        lda #[SHOT_PAT == 1 ? 0 : 1]    // pattern 1: the demo (autopilot)
+        sta gameMode
+        jsr initGame
+        lda #SHOT_TRACK
+        sta trackNo
+        jsr setupTrack
+        jmp beginRace
+}
+// joystick for this tick (active high), counts the race ticks
+shotJoy: {
+        lda gameMode
+        bne !+
+        inc shotT               // the demo: just count
+        bne idle
+        inc shotT+1
+        bne idle
+!:      lda raceState
+        cmp #1
+        bne idle
+        inc shotT
+        bne !+
+        inc shotT+1
+!:      lda shotT               // ticks / 16 picks the steering
+        lsr
+        lsr
+        lsr
+        lsr
+        and #7
+        tax
+        lda steer,x
+        ora #$10
+        rts
+idle:   lda #$10
+        rts
+steer:  .byte 8, 8, 4, 4, 8, 8, 4, 4
+}
+shotCheck: {
+        lda frameCnt            // frames since the last render
+        sec
+        sbc shotPF
+        ldx frameCnt
+        stx shotPF
+        ldx raceState           // while racing: count the renders that took longer
+        cpx #1
+        bne !+
+        cmp #2
+        bcc !+
+        inc shotSlow
+        cmp shotMax
+        bcc !+
+        sta shotMax
+!:
+#if PROF
+        lda raceState           // a fixed piece of work (10000 cycles without IRQs), timed
+        cmp #1
+        bne nocal
+        jsr profNow
+        sta prL
+        stx prH
+        ldy #8
+cl1:    ldx #0
+cl2:    dex                     // 5 cycles x 256 = 1280 (minus 1) per outer loop
+        bne cl2
+        dey
+        bne cl1
+        jsr profNow
+        sta prNL
+        stx prNH
+        lda prL
+        sec
+        sbc prNL
+        sta prDL
+        lda prH
+        sbc prNH
+        clc
+        lda prDL
+        adc calSum
+        sta calSum
+        lda prH
+        sbc prNH
+        adc calSum+1
+        sta calSum+1
+        bcc !+
+        inc calSum+2
+!:      inc calN
+        bne nocal
+        inc calN+1
+nocal:
+#endif
+        lda shotT
+        cmp #<HALT_AT
+        lda shotT+1
+        sbc #>HALT_AT
+        bcs shot_halt
+        rts
+}
+shot_halt:
+        jmp shot_halt
+shotT:  .word 0
+shotHistAdd: {                  // how many ticks (= frames) each render took, while racing
+        ldx raceState
+        cpx #1
+        bne !+
+        tax
+        inc shotHist,x
+!:      rts
+}
+shotPF: .byte 0
+
+// PROF: the longest time (raster lines) of each part of the render
+#if PROF
+// CIA 2 timer A counts down every cycle: the longest time of each part, in cycles
+profStart: {
+        jsr profNow
+        sta prL
+        stx prH
+        rts
+}
+profNow: {                      // A/X = timer (stable read)
+!:      ldx $dd05
+        lda $dd04
+        cpx $dd05
+        bne !-
+        rts
+}
+profMark: {
+        stx prI
+        cpx #0
+        bne !+
+        lda raceState
+        cmp #1
+        bne !+
+        inc profN
+        bne !+
+        inc profN+1
+!:
+        jsr profNow
+        sta prNL
+        stx prNH
+        lda prL                 // d = before - now
+        sec
+        sbc prNL
+        sta prDL
+        lda prH
+        sbc prNH
+        sta prDH
+        ldx prI
+        lda raceState           // only while racing
+        cmp #1
+        bne !+
+        lda prDL                // sum (24 bits) for the average
+        clc
+        adc profSum,x
+        sta profSum,x
+        lda prDH
+        adc profSum+8,x
+        sta profSum+8,x
+        bcc !+
+        inc profSum+16,x
+!:      lda raceState
+        cmp #1
+        bne !+
+        lda prDL
+        cmp profMax,x
+        lda prDH
+        sbc profMax+8,x
+        bcc !+
+        lda prDL
+        sta profMax,x
+        lda prDH
+        sta profMax+8,x
+!:      jsr profNow             // the measuring itself not counted
+        sta prL
+        stx prH
+        rts
+}
+prL:    .byte 0
+prH:    .byte 0
+prNL:   .byte 0
+prNH:   .byte 0
+prDL:   .byte 0
+prDH:   .byte 0
+prI:    .byte 0
+#endif
+*=$3f00 "Shot data"
+profMax: .fill 16, 0
+shotSlow: .byte 0
+shotMax: .byte 0
+profN:  .word 0
+profRows: .word 0
+calSum: .fill 3, 0
+calN:   .word 0
+shotHist: .fill 5, 0
+*=$3f20
+profSum: .fill 24, 0

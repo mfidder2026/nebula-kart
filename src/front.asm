@@ -504,7 +504,39 @@ sg:     lda (recP),y
         dec tmp
         bne !-
         jmp sg
-sd:     ldx trackNo
+sd:     // the road's curve: the sum of 4 steps (j-2..j+1) / 2, so bends fade in
+        ldx #0
+sm:     txa
+        clc
+        adc #$7e
+        and #$7f
+        tay
+        lda trackCurve,y
+        sta tmp
+        iny
+        tya
+        and #$7f
+        tay
+        lda trackCurve,y
+        clc
+        adc tmp
+        clc
+        adc trackCurve,x
+        sta tmp
+        txa
+        clc
+        adc #1
+        and #$7f
+        tay
+        lda trackCurve,y
+        clc
+        adc tmp
+        cmp #$80
+        ror
+        sta roadCurve,x
+        inx
+        bpl sm
+        ldx trackNo
         lda thmLo,x
         sta recP
         lda thmHi,x

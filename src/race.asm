@@ -22,6 +22,7 @@
 .const FOGL     = 40            // stripes start at this road line
 .const NROWS    = 13
 .const CAMOFS   = 79            // player craft sits this far ahead of the camera
+.const CAMFREE  = 56            // the camera follows the kart only beyond this sideways distance
 .const FRAMELINE = 252          // raster line of the frame IRQ (after the road)
 .const D18DELAY = 4             // delay loop before a charset switch (tuned)
 .const SWITCHL  = 71            // road line of the switch to the 3rd slope charset
@@ -34,7 +35,6 @@
 .const CL0 = 228
 .const CL1 = 253
 .const CL2 = 221
-.const SLOPEDL  = 150           // raster line after which road rows wait a frame
 // slope charsets: road rows 1-4, 5-8, 9-12 (row 0 uses the flat charset)
 .label SLOPECS0 = $6800
 .label SLOPECS1 = $7000
@@ -67,8 +67,6 @@
 .label L22      = $6100
 .label L23      = $6180
 .label shadow   = $6200         // sprite register shadows, 2 x 32 bytes
-.label centerLo = $6240         // road centre per row (16-bit signed)
-.label centerHi = $6250
 .label oZf      = $6260         // opponents (3 each)
 .label oZl      = $6263
 .label oZh      = $6266
@@ -79,21 +77,12 @@
 .label oDl      = $6275
 .label oDh      = $6278
 .label order    = $627b
-.label oL0      = $6280         // road edges per buffer/row as last drawn (2 x 16)
-.label oL1      = $62a0
-.label oR0      = $62c0
-.label oR1      = $62e0
-.label oCLo     = $6300
-.label oCHi     = $6320
+.label roadCurve = $6280        // the track's curve per step, smoothed (front.asm: setupTrack)
 .label layLast  = $6340         // per buffer: char position of the 4 sky layers as last drawn (2 x 4)
 .label L16      = $6380         // colour list: $d016 for the late (end of line) entries, 2 x 64
 // slanted road (rows 1-12): edges at the 14 row boundaries
 .label bCLo     = $6400         // road centre per boundary (16-bit signed)
 .label bCHi     = $6410
-.label bL1lo    = $6420         // left road edge (rumble|road) per boundary
-.label bL1hi    = $6430
-.label bR0lo    = $6440         // right road edge (road|rumble) per boundary
-.label bR0hi    = $6450
 .label bChg     = $6460         // boundary changed since this buffer was drawn
 .label oCBlo    = $6480         // boundary centre per buffer as last drawn (2 x 16)
 .label oCBhi    = $64a0
@@ -101,9 +90,6 @@
 .label oLe      = $64e0         //   right edge cells [oRs,oRe) as last drawn
 .label oRs      = $6500
 .label oRe      = $6520
-.label rDirty   = $6540         // per buffer/row: still to draw (2 x 16)
-.label rbcLo    = $6560         // per buffer/row: centre at the row's bottom boundary as drawn (2 x 16)
-.label rbcHi    = $6780
 .label oCl      = $67a0         // per buffer/row: centre line cell as drawn ($ff none), 2 x 16
 .label L18      = $6580         // colour list: $d018 value (0 = keep), 2 x 64
 // multiplexer: object "uses" (one pair of sprites at one height), 2 x 8,
@@ -326,7 +312,7 @@
 .label finCnt   = $ceec
 .label kState   = $cf00         // per kart 32 bytes: the zero page below while it is not ticked
 
-.label PBUF     = $7f00         // the player's hard turns: left L/R, right L/R
+.label PBUF     = $7f00         // 4 of the player's sprites (kart.asm)
 .label OPPTURN2 = $6f40         // 3 more turned opponent sprites, after the slope charset 0 codes
 .const STEERACC = 40            // steering: velocity change per tick
 .const STEERMAX = 448           // top sideways speed (1.75 px per tick)
@@ -372,6 +358,8 @@
 .const M_OVER   = 14
 .const M_CUP    = 15
 .const M_DEMO   = 16
+
+#import "kart.asm"                // the kart drawing (no code)
 
 // =====================================================================
 BasicUpstart2(start)
@@ -424,6 +412,9 @@ start:
 #if NET
         jsr netBoot             // a session from the lobby: straight into the race
 #endif
+#if SHOT
+        jmp shotStart
+#endif
         jmp title
 
 // --- from the title or the demo into a race (gameMode and the track are set)
@@ -454,7 +445,7 @@ beginRace:
         lda #$42
         sta $d018
 
-        lda #$ff                // all sprites multicolour
+        lda #$fc                // all sprites multicolour, but the kart's hires layer
         sta $d01c
         sta evLine              // no sprite events yet
         sta evLine+8
@@ -476,27 +467,18 @@ beginRace:
         jsr initScreens
         jsr initSound
         jsr initRace
-        // nothing drawn yet: force full redraws
+        // nothing drawn yet: every road row is drawn in full
         ldx #31
-!:      lda #0
-        sta oL0,x
-        sta oR0,x
-        lda #160
-        sta oL1,x
-        sta oR1,x
-        lda #$80
-        sta oCHi,x
+!:      lda #$80
         sta oCBhi,x
         lda #0
-        sta rDirty,x
-        sta rbcHi,x
         sta oLs,x
         sta oLe,x
         sta oRs,x
         lda #40
         sta oRe,x
-        lda #80
-        sta rbcLo,x
+        lda #$ff
+        sta oCl,x
         dex
         bpl !-
         lda #$ff
@@ -554,6 +536,9 @@ main:
         bcc !+
         lda #4
 !:      sta nTicks
+#if SHOT
+        jsr shotHistAdd
+#endif
 tl:
 #if NET
         jsr netTick             // lockstep: everyone's input for this tick
@@ -588,6 +573,9 @@ waitSwap:
         jsr render
 
 renderDone:
+#if SHOT
+        jsr shotCheck
+#endif
 #if TIMING
         lda #0
         sta $d020
@@ -629,8 +617,11 @@ body:
         sta $d021
         lda #$08
         sta $d016
-        lda swapPend
-        beq noswap
+        lda swapPend            // a finished frame is shown on even frames only:
+        beq noswap              // a steady 25 frames per second, each one complete
+        lda frameCnt
+        and #1
+        bne noswap
         lda front
         eor #1
         sta front
@@ -1046,9 +1037,13 @@ tick: {
         rts
 !:      lda netMode             // a network game: netTick filled kIn
         bne !+
+#if SHOT
+        jsr shotJoy
+#else
         lda $dc00
         eor #$ff
         and #$1f
+#endif
         ldx local
         sta kIn,x
 !:      jsr aiMove
@@ -2278,10 +2273,23 @@ sfxTab:      .byte $10, $20, $06, 10        // cell: triangle chirp up
 //  Render into the back buffer
 // =====================================================================
 render: {
-        lda pxHi                // the camera follows the kart half way
-        cmp #$80
-        ror
-        sta camX
+#if PROF
+        jsr profStart
+#endif
+        // the camera stays put while the kart is on the road (the kart moves
+        // across the screen, the road needs no redraw); beyond CAMFREE it follows
+        lda pxHi
+        bmi cNeg
+        sec
+        sbc #CAMFREE
+        bcs cSet
+        lda #0
+        beq cSet
+cNeg:   clc
+        adc #CAMFREE
+        bcc cSet
+        lda #0
+cSet:   sta camX
         // hill crest: rel = (CREST0 - z) & $7ff, cut line from a table
         lda #<CREST0
         sec
@@ -2310,18 +2318,42 @@ render: {
         and #1
         sta anim
         jsr buildList
-        jsr drawRoad
-        jsr drawSlopes          // boundaries (the sprites need them)
+#if PROF
+        ldx #0
+        jsr profMark
+#endif
+        jsr roadGeom            // centre and edges per row boundary (the sprites need them)
+#if PROF
+        ldx #1
+        jsr profMark
+#endif
+        jsr roadRows
+#if PROF
+        ldx #2
+        jsr profMark
+#endif
         jsr drawSky
+#if PROF
+        ldx #3
+        jsr profMark
+#endif
         inc hudCnt              // HUD: 2 renders (both buffers) out of 8
         lda hudCnt
         and #6
         bne !+
         jsr drawHud
+#if PROF
+        ldx #4
+        jsr profMark
+#endif
 !:
+#if PROF
         jsr drawSprites
-        jsr slopeRows
-        rts
+        ldx #5
+        jmp profMark
+#else
+        jmp drawSprites
+#endif
 }
 
 buildList: {
@@ -2475,563 +2507,7 @@ c0:     lda stCol+3
         rts
 }
 
-drawRoad: {
-        ldx #0
-rowLoop:
-        stx rowI
-        lda rowLo+12,x
-        sta rowPtr
-        lda rowHi+12,x
-        clc
-        adc backAdd
-        sta rowPtr+1
-        // curve shift (signed)
-        lda cBaseLo,x
-        sta ptrC
-        lda cBaseHi,x
-        sta ptrC+1
-        lda curve
-        clc
-        adc #16
-        tay
-        lda (ptrC),y
-        sta tmp
-        // player shift (signed)
-        lda pBaseLo,x
-        sta ptrP
-        lda pBaseHi,x
-        sta ptrP+1
-        lda camX
-        cmp #$80
-        ror
-        clc
-        adc #64
-        tay
-        lda (ptrP),y
-        sta tmp2
-        // centre = 80 + cs - ps
-        lda tmp
-        ldy #0
-        ora #0
-        bpl !+
-        dey
-!:      clc
-        adc #80
-        sta cLo
-        tya
-        adc #0
-        sta cHi
-        lda tmp2
-        ldy #0
-        ora #0
-        bpl !+
-        dey
-!:      sty tmp
-        lda cLo
-        sec
-        sbc tmp2
-        sta cLo
-        sta centerLo,x
-        lda cHi
-        sbc tmp
-        sta cHi
-        sta centerHi,x
-        // same centre as last time this buffer was drawn? then the row is unchanged
-        txa
-        ora oBase
-        tay
-        sty oi
-        lda cLo
-        cmp oCLo,y
-        bne changed
-        lda cHi
-        cmp oCHi,y
-        bne changed
-        jmp nextRow
-changed:
-        lda cLo
-        sta oCLo,y
-        lda cHi
-        sta oCHi,y
-        // fast path: whole road on screen, 8-bit maths and no clamping
-        lda cHi
-        bne slowEdges
-        lda cLo
-        sec
-        sbc halfRoad,x
-        bcc slowEdges
-        sta eL1
-        sbc rumble,x
-        bcc slowEdges
-        sta eL0
-        lda cLo
-        clc
-        adc halfRoad,x
-        bcs slowEdges
-        sta eR0
-        adc rumble,x
-        bcs slowEdges
-        cmp #161
-        bcs slowEdges
-        sta eR1
-        jmp edgesDone
-slowEdges:
-        // L1 = c - half, L0 = L1 - rumble
-        lda cLo
-        sec
-        sbc halfRoad,x
-        sta eLo
-        lda cHi
-        sbc #0
-        sta eHi
-        clampTo(eL1)
-        lda eLo
-        sec
-        sbc rumble,x
-        sta eLo
-        lda eHi
-        sbc #0
-        sta eHi
-        clampTo(eL0)
-        // R0 = c + half, R1 = R0 + rumble
-        lda cLo
-        clc
-        adc halfRoad,x
-        sta eLo
-        lda cHi
-        adc #0
-        sta eHi
-        clampTo(eR0)
-        lda eLo
-        clc
-        adc rumble,x
-        sta eLo
-        lda eHi
-        adc #0
-        sta eHi
-        clampTo(eR1)
-edgesDone:
-        // Spans, left to right. Only the cells that can differ from what this
-        // buffer showed two frames ago are written (o* = old edges).
-        // left grass: from min(oL0,L0) (cell aligned) to L0
-        ldy oi
-        lda oL0,y
-        cmp eL0
-        bcc !+
-        lda eL0
-!:      and #$fc
-        sta zx0
-        lda eL0
-        sta zx1
-        lda #$00
-        sta pat
-        jsr span
-        // left rumble
-        lda eL0
-        sta zx0
-        lda eL1
-        sta zx1
-        lda #$aa
-        sta pat
-        jsr span
-        // road: cells inside both the old and the new road stay as they are
-        ldy oi
-        lda oL1,y
-        cmp eL1
-        bcs !+
-        lda eL1
-!:      clc
-        adc #3
-        and #$fc
-        sta mL                  // roundup(max(oL1,L1))
-        lda oR0,y
-        cmp eR0
-        bcc !+
-        lda eR0
-!:      and #$fc
-        sta mR                  // rounddown(min(oR0,R0))
-        lda #$55
-        sta pat
-        lda eL1
-        sta zx0
-        lda mL
-        cmp mR
-        bcs full
-        sta zx1
-        jsr span
-        lda mR
-        sta zx0
-full:   lda eR0
-        sta zx1
-        jsr span
-        // right rumble
-        lda eR0
-        sta zx0
-        lda eR1
-        sta zx1
-        lda #$aa
-        sta pat
-        jsr span
-        // right grass: R1 to roundup(max(oR1,R1))
-        ldy oi
-        lda oR1,y
-        cmp eR1
-        bcs !+
-        lda eR1
-!:      clc
-        adc #3
-        and #$fc
-        sta zx1
-        lda eR1
-        sta zx0
-        lda #$00
-        sta pat
-        jsr span
-        // remember the edges for this buffer
-        ldy oi
-        lda eL0
-        sta oL0,y
-        lda eL1
-        sta oL1,y
-        lda eR0
-        sta oR0,y
-        lda eR1
-        sta oR1,y
-nextRow:
-        ldx rowI
-        inx
-        cpx #1                  // only road row 0 (the horizon row) is flat
-        beq !+
-        jmp rowLoop
-!:      rts
-}
-
-// ---------------------------------------------------------------------
-//  Road rows 1-12 with slanted edges. The road edges are computed at the
-//  14 row boundaries; inside a row they run in a straight line, drawn with
-//  pre-built slope characters (4 steps of 2 raster lines per row).
-//  Each edge (with its rumble strip) becomes a short run of cells from a
-//  generated table: record = first cell (relative), count, char codes.
-// ---------------------------------------------------------------------
-drawSlopes: {
-        // table pointers for this frame: centre = csT[curve] - ps[px] per boundary
-        lda curve
-        clc
-        adc #16
-        ldx #0
-        stx ptrC+1
-        .for (var i=0; i<4; i++) { asl; rol ptrC+1 }
-        clc
-        adc #<csT
-        sta ptrC
-        lda ptrC+1
-        adc #>csT
-        sta ptrC+1
-        lda camX
-        cmp #$80
-        ror
-        clc
-        adc #64
-        ldx #0
-        stx ptrP+1
-        .for (var i=0; i<4; i++) { asl; rol ptrP+1 }
-        sta ptrP
-        sta ptrH
-        lda ptrP+1
-        clc
-        adc #>psHiT
-        sta ptrH+1
-        lda ptrP+1
-        adc #>psLoT
-        sta ptrP+1
-        // boundaries 0..13 (unrolled; X = this buffer's offset)
-        ldx oBase
-        .for (var b=0; b<14; b++) {
-            ldy #b
-            lda (ptrC),y
-            sec
-            sbc (ptrP),y
-            sta bCLo+b
-            sta cLo
-            lda #0
-            sbc (ptrH),y
-            sta bCHi+b
-            ldy #0
-            cmp oCBhi+b,x
-            bne ch
-            lda cLo
-            cmp oCBlo+b,x
-            beq same
-ch:         lda cLo
-            sta oCBlo+b,x
-            lda bCHi+b
-            sta oCBhi+b,x
-            ldy #1
-same:       sty bChg+b
-            lda cLo
-            sec
-            sbc #round(64*bScale(b))
-            sta bL1lo+b
-            lda bCHi+b
-            sbc #0
-            sta bL1hi+b
-            lda cLo
-            clc
-            adc #round(64*bScale(b))
-            sta bR0lo+b
-            lda bCHi+b
-            adc #0
-            sta bR0hi+b
-        }
-
-        rts
-}
-
-// the road edge rows, drawn last: they use the time the frame has left
-slopeRows: {
-        // rows near to far; when time runs out the rest waits a frame
-        lda #0
-        sta conn
-        ldx #NROWS-1
-rl:     stx rowI
-        txa
-        ora oBase
-        tay
-        lda bChg,x
-        ora bChg+1,x
-        ora rDirty,y
-        bne want
-        jmp next
-want:   lda $d011               // lines 256-311 and 250-255: render just began
-        bmi doRow
-        lda $d012
-        cmp #250
-        bcs doRow
-        cmp #SLOPEDL
-        bcc doRow
-defer:  lda #1
-        sta rDirty,y
-        // the first row that waits: the row below it was just drawn with the
-        // new boundary between them, this one still shows the old one. Draw
-        // that row again from the old boundary, so the edge has no corner
-        lda conn
-        bne dnext
-        inc conn
-        cpx #NROWS-1
-        bcs dnext
-        lda rbcLo,y
-        sta bCLo+1,x
-        sta cLo
-        lda rbcHi,y
-        sta bCHi+1,x
-        lda cLo
-        sec
-        sbc halfB+1,x
-        sta bL1lo+1,x
-        lda bCHi+1,x
-        sbc #0
-        sta bL1hi+1,x
-        lda cLo
-        clc
-        adc halfB+1,x
-        sta bR0lo+1,x
-        lda bCHi+1,x
-        adc #0
-        sta bR0hi+1,x
-        inx
-        stx rowI
-        txa
-        ora oBase
-        tay
-        lda #1                  // and draw it properly again next time
-        sta conn2
-        jmp doRow
-dnext:  jmp next
-doRow:  lda conn2
-        sta rDirty,y
-        lda #0
-        sta conn2
-        lda bCLo+1,x            // remember the bottom boundary as drawn
-        sta rbcLo,y
-        lda bCHi+1,x
-        sta rbcHi,y
-        lda rowLo+12,x
-        sta rowPtr
-        sta edgeL.smcF+1
-        sta edgeR.smcF+1
-        lda rowHi+12,x
-        clc
-        adc backAdd
-        sta rowPtr+1
-        sta edgeL.smcF+2
-        sta edgeR.smcF+2
-        txa
-        ora oBase
-        sta oi
-        // left edge: a = L1 - rumble, d = L1[r+1] - L1[r]
-        lda bL1lo+1,x
-        sec
-        sbc bL1lo,x
-        sta dd
-        lda bL1lo,x
-        sec
-        sbc rowWT,x
-        sta aLo
-        lda bL1hi,x
-        sbc #0
-        sta aHi
-        txa
-        asl
-        tay
-edgeL:  slopeEdge()
-        lda ncs
-        sta nLs
-        lda nce
-        sta nLe
-        // right edge: a = R0, d = R0[r+1] - R0[r]
-        ldx rowI
-        lda bR0lo+1,x
-        sec
-        sbc bR0lo,x
-        sta dd
-        lda bR0lo,x
-        sta aLo
-        lda bR0hi,x
-        sta aHi
-        txa
-        asl
-        tay
-        iny
-edgeR:  slopeEdge()
-        lda ncs
-        sta nRs
-        lda nce
-        sta nRe
-        // grass left of the edge: [oLs, nLs)
-        ldx oi
-        lda #0
-        ldy oLs,x
-        cpy nLs
-        bcs g1
-!:      sta (rowPtr),y
-        iny
-        cpy nLs
-        bne !-
-g1:     // road between the edges, except cells that were road already
-        lda oLe,x
-        cmp nLe
-        bcs !+
-        lda nLe
-!:      sta mL                  // max(oLe, nLe)
-        lda oRs,x
-        cmp nRs
-        bcc !+
-        lda nRs
-!:      sta mR                  // min(oRs, nRs)
-        ldy nLe
-        lda mL
-        cmp mR
-        bcs r2
-        lda #$55
-        cpy mL
-        bcs r1
-!:      sta (rowPtr),y
-        iny
-        cpy mL
-        bne !-
-r1:     ldy mR
-r2:     lda #$55
-        cpy nRs
-        bcs g2
-!:      sta (rowPtr),y
-        iny
-        cpy nRs
-        bne !-
-g2:     // grass right of the edge: [nRe, oRe)
-        lda oRe,x
-        sta zx1
-        lda #0
-        ldy nRe
-        cpy zx1
-        bcs g3
-!:      sta (rowPtr),y
-        iny
-        cpy zx1
-        bne !-
-g3:     lda nLs
-        sta oLs,x
-        lda nLe
-        sta oLe,x
-        lda nRs
-        sta oRs,x
-        lda nRe
-        sta oRe,x
-        // dashed centre line: a stripe in the rumble colour, so it moves
-        // with the bands; only inside the road, from row 3 on
-        ldx rowI
-        lda bCLo,x
-        clc
-        adc bCLo+1,x
-        sta tLo
-        lda bCHi,x
-        adc bCHi+1,x
-        cmp #$80
-        ror
-        ror tLo                 // centre of the row (multicolour pixels)
-        cmp #0
-        bne clNone
-        lda tLo
-        lsr
-        lsr
-        sta zx1                 // its cell
-        cmp nLe
-        bcc clNone
-        cmp nRs
-        bcs clNone
-        txa
-        asl
-        asl
-        sta tmp
-        lda tLo
-        and #3
-        ora tmp
-        tay
-        lda clCode,y
-        cmp #$ff
-        beq clNone
-        ldy zx1
-        sta (rowPtr),y
-        jmp clOld
-clNone: lda #$ff
-        sta zx1
-clOld:  ldx oi                  // the old one back to road
-        ldy oCl,x
-        cpy zx1
-        beq next
-        cpy nLe
-        bcc clSet
-        cpy nRs
-        bcs clSet
-        lda #$55
-        sta (rowPtr),y
-clSet:  lda zx1
-        sta oCl,x
-next:   ldx rowI
-        dex
-        beq !+
-        jmp rl
-!:      rts
-}
-
-conn:        .byte 0
-conn2:       .byte 0
-// centre line character per row*4 + pixel: 1 pixel wide far, 2 nearer
-.function clCodeOf(r, p) {
-    .if (r < 3) .return $ff
-    .if (rowBand(r) == 0) .return CL0 + p
-    .return [rowBand(r) == 1 ? CL1 : CL2] + min(p, 2)
-}
-clCode:      .fill 13*4, clCodeOf(floor(i/4), mod(i, 4))
+#import "road.asm"
 
 // One slanted edge. In: aLo/aHi (top position), dd (change over the row),
 // Y = row*2+side. Draws its cells, out: ncs/nce = [first, end) clamped 0..40
@@ -3121,20 +2597,6 @@ sk:     inx
 !:      sta nce
 done:
 }
-// eLo/eHi (signed) clamped to 0..160 -> dest (inline version)
-.macro clampTo(dest) {
-        lda eHi
-        bmi lowV
-        bne highV
-        lda eLo
-        cmp #161
-        bcc ok
-highV:  lda #160
-        bne ok
-lowV:   lda #0
-ok:     sta dest
-}
-
 // eLo/eHi (signed) -> A clamped to 0..160
 clamp: {
         lda eHi
@@ -3581,7 +3043,7 @@ tCol:   sta $d800+27
 }
 
 // the player's pose follows the sideways velocity: hard left, left,
-// straight, right, hard right; returns X = pose*2 + frame for pPtrL/pPtrR
+// straight, right, hard right; returns X = pose*2 + frame for pOvL..pMcR
 pTurn: {
         lda pvLo
         sta pTmp
@@ -3626,9 +3088,12 @@ show:   lda pCur
         tax
         rts
 }
-// per pose*2 + frame; the turned poses have no tread frame
-pPtrL:  .byte sp(PBUF), sp(PBUF), sp($5a40), sp($5a40), sp($5800), sp($59c0), sp($5b40), sp($5b40), sp(PBUF+128), sp(PBUF+128)
-pPtrR:  .byte sp(PBUF+64), sp(PBUF+64), sp($5a80), sp($5a80), sp($5840), sp($5a00), sp(OPPTURN2), sp(OPPTURN2), sp(PBUF+192), sp(PBUF+192)
+// per pose*2 + frame: the hires layer (sprites 0, 1) and the multicolour
+// layer (2, 3); only the straight pose has a second tread frame
+pOvL:   .fill 10, pSpr(2*floor(i/2))
+pOvR:   .fill 10, pSpr(2*floor(i/2)+1)
+pMcL:   .fill 10, i==5 ? pSpr(20) : pSpr(10+2*floor(i/2))
+pMcR:   .fill 10, i==5 ? pSpr(21) : pSpr(11+2*floor(i/2))
 // opponent sprite pointers per pose*10 + frame*5 + size; R = EMPTYPTR when one sprite
 .function sp(a) { .return [a-$4000]/64 }
 oPtrL:  .byte sp($5800), sp($5880), sp($5900), sp($5940), sp($5980)
@@ -3680,10 +3145,12 @@ drawSprites: {
         sta kxLo
 !:      ldx shBase
         lda kxLo
-        sta shadow+0,x
+        sta shadow+0,x          // sprites 0 and 2: the left half
+        sta shadow+4,x
         clc
         adc #24
-        sta shadow+2,x
+        sta shadow+2,x          // sprites 1 and 3: the right half
+        sta shadow+6,x
         lda #0
         adc kxHi
         sta tmp                 // msb of the right half
@@ -3694,7 +3161,12 @@ drawSprites: {
         lda msb
         ora #2
         sta msb
-!:      lda frameCnt            // a slow hover bob; up in a jump or a hop
+!:      lda msb                 // the same for sprites 2 and 3
+        asl
+        asl
+        ora msb
+        sta msb
+        lda frameCnt            // a slow hover bob; up in a jump or a hop
         lsr
         lsr
         lsr
@@ -3707,6 +3179,8 @@ drawSprites: {
         sbc hopH,y
         sta shadow+1,x
         sta shadow+3,x
+        sta shadow+5,x
+        sta shadow+7,x
         ldy myCol               // own colour; red flashes after a crash, white in a boost
         lda crashT
         and #4
@@ -3717,16 +3191,25 @@ drawSprites: {
         beq !+
         ldy #1
 !:      tya
-        sta shadow+20,x
+        sta shadow+20,x         // the bodywork (hires layer)
         sta shadow+21,x
+        lda #11                 // tyres and metal (multicolour layer)
+        sta shadow+22,x
+        sta shadow+23,x
         jsr pTurn
-        lda pPtrL,x
         ldy #0
+        lda pOvL,x
         sta (dst),y
-        lda pPtrR,x
         iny
+        lda pOvR,x
         sta (dst),y
-        lda #3
+        iny
+        lda pMcL,x
+        sta (dst),y
+        iny
+        lda pMcR,x
+        sta (dst),y
+        lda #15
         sta ena
         lda #0
         sta expo
@@ -4592,10 +4075,6 @@ rockAvoid:   .byte 4, [-36 & $ff], [-4 & $ff]
 .function rowScale(i) { .return [i*8+4+1]/NLINES }
 .function lineScale(l) { .return [l+1]/NLINES }
 
-halfRoad:    .fill NROWS, round(64*rowScale(i))
-rumble:      .fill NROWS, max(1, round(6*rowScale(i)))
-cBaseLo:     .fill NROWS, <[curveShift+i*64]
-cBaseHi:     .fill NROWS, >[curveShift+i*64]
 pBaseLo:     .fill NROWS, <[pShift+i*128]
 pBaseHi:     .fill NROWS, >[pShift+i*128]
 zlo:         .fill NLINES, round(KZ/[i+1]) & $ff
@@ -4765,197 +4244,16 @@ trackCurve:  .fill 128, 0
     .return L + R*16
 }
 objT:        .fill 128, 0
-// turned karts (nose left = the left side shows; R = mirrored), frames A/B
-.var kL1A = List().add(
-    "........................",
-    "........................",
-    "........................",
-    ".........aaaa...........",
-    "........abbbba..........",
-    "........abbcca..........",
-    "aaa.....aabbaa..aaaa....",
-    "aaa..aaabbbbbaaaaaaa....",
-    "aaaabbbbbbbbbbbbaaaa....",
-    "...abbbbbbbbbbbbbbba....",
-    "..aabbbbbbaaaabbbbaaa...",
-    "aaaaaaabbbaccabbbba.aaaa",
-    "acaaaabbbbbbbbbbbbbaaaca",
-    "aaaaaabbccbbbbbbccbaaaaa",
-    "acaaaaaaaaaaaaaaaaaaaaca",
-    "aaaaaa.............aaaaa",
-    ".aaaa...............aaa.",
-    "..aaaaaaaaaaaaaaaaaaaaa.",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kL1B = List().add(
-    "........................",
-    "........................",
-    "........................",
-    ".........aaaa...........",
-    "........abbbba..........",
-    "........abbcca..........",
-    "aaa.....aabbaa..aaaa....",
-    "aaa..aaabbbbbaaaaaaa....",
-    "aaaabbbbbbbbbbbbaaaa....",
-    "...abbbbbbbbbbbbbbba....",
-    "..aabbbbbbaaaabbbbaaa...",
-    "acaaaaabbbaccabbbba.aaca",
-    "aaaaaabbbbbbbbbbbbbaaaaa",
-    "acaaaabbccbbbbbbccbaaaca",
-    "aaaaaaaaaaaaaaaaaaaaaaaa",
-    "acaaaa.............aaaca",
-    ".aaaa...............aaa.",
-    "..aaaaaaaaaaaaaaaaaaaaa.",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kL2A = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "........aaaa............",
-    ".......abbbba...........",
-    ".......abbcca...........",
-    "......aabbaa.aaaa.......",
-    "...aaaabbbbbaaaaaa......",
-    "..abbbbbbbbbbbaaaa......",
-    "..abbbbbbbbbbbbbbbba....",
-    ".aabbbbbbbbaaaabbbbaaa..",
-    "aaaaaaabbbbbaccabbbaaaa.",
-    "acacaaabbbbbbbbbbbbbaaca",
-    "aaaaaaabbbccbbbbbbccbaaa",
-    "acacaaaaaaaaaaaaaaaaaaca",
-    "aaaaaaa.............aaaa",
-    ".aaaaa..............aaa.",
-    "..aaaaaaaaaaaaaaaaaaaaa.",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kL2B = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "........aaaa............",
-    ".......abbbba...........",
-    ".......abbcca...........",
-    "......aabbaa.aaaa.......",
-    "...aaaabbbbbaaaaaa......",
-    "..abbbbbbbbbbbaaaa......",
-    "..abbbbbbbbbbbbbbbba....",
-    ".aabbbbbbbbaaaabbbbaaa..",
-    "acacaaabbbbbaccabbbaaac.",
-    "aaaaaaabbbbbbbbbbbbbaaaa",
-    "acacaaabbbccbbbbbbccbaca",
-    "aaaaaaaaaaaaaaaaaaaaaaaa",
-    "acacaaa.............aaca",
-    ".aaaaa..............aaa.",
-    "..aaaaaaaaaaaaaaaaaaaaa.",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kR1A = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "...........aaaa.........",
-    "..........abbbba........",
-    "..........accbba........",
-    "....aaaa..aabbaa.....aaa",
-    "....aaaaaaabbbbbaaa..aaa",
-    "....aaaabbbbbbbbbbbbaaaa",
-    "....abbbbbbbbbbbbbbba...",
-    "...aaabbbbaaaabbbbbbaa..",
-    "aaaa.abbbbaccabbbaaaaaaa",
-    "acaaabbbbbbbbbbbbbaaaaca",
-    "aaaaabccbbbbbbccbbaaaaaa",
-    "acaaaaaaaaaaaaaaaaaaaaca",
-    "aaaaa.............aaaaaa",
-    ".aaa...............aaaa.",
-    ".aaaaaaaaaaaaaaaaaaaaa..",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kR1B = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "...........aaaa.........",
-    "..........abbbba........",
-    "..........accbba........",
-    "....aaaa..aabbaa.....aaa",
-    "....aaaaaaabbbbbaaa..aaa",
-    "....aaaabbbbbbbbbbbbaaaa",
-    "....abbbbbbbbbbbbbbba...",
-    "...aaabbbbaaaabbbbbbaa..",
-    "acaa.abbbbaccabbbaaaaaca",
-    "aaaaabbbbbbbbbbbbbaaaaaa",
-    "acaaabccbbbbbbccbbaaaaca",
-    "aaaaaaaaaaaaaaaaaaaaaaaa",
-    "acaaa.............aaaaca",
-    ".aaa...............aaaa.",
-    ".aaaaaaaaaaaaaaaaaaaaa..",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kR2A = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "............aaaa........",
-    "...........abbbba.......",
-    "...........accbba.......",
-    ".......aaaa.aabbaa......",
-    "......aaaaaabbbbbaaaa...",
-    "......aaaabbbbbbbbbbba..",
-    "....abbbbbbbbbbbbbbbba..",
-    "..aaabbbbaaaabbbbbbbbaa.",
-    ".aaaabbbaccabbbbbaaaaaaa",
-    "acaabbbbbbbbbbbbbaaacaca",
-    "aaabccbbbbbbccbbbaaaaaaa",
-    "acaaaaaaaaaaaaaaaaaacaca",
-    "aaaa.............aaaaaaa",
-    ".aaa..............aaaaa.",
-    ".aaaaaaaaaaaaaaaaaaaaa..",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kR2B = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "............aaaa........",
-    "...........abbbba.......",
-    "...........accbba.......",
-    ".......aaaa.aabbaa......",
-    "......aaaaaabbbbbaaaa...",
-    "......aaaabbbbbbbbbbba..",
-    "....abbbbbbbbbbbbbbbba..",
-    "..aaabbbbaaaabbbbbbbbaa.",
-    ".caaabbbaccabbbbbaaacaca",
-    "aaaabbbbbbbbbbbbbaaaaaaa",
-    "acabccbbbbbbccbbbaaacaca",
-    "aaaaaaaaaaaaaaaaaaaaaaaa",
-    "acaa.............aaacaca",
-    ".aaa..............aaaaa.",
-    ".aaaaaaaaaaaaaaaaaaaaa..",
-    "........................",
-    "........................",
-    "........................").lock()
 
 #if DETTEST
 .assert "the code ends below the determinism test", * <= $3f80, true
 #endif
 *=$c000 "Big tables"
-curveShift:
-.for (var r=0; r<NROWS; r++) {
-    .var kc = 48*pow(1-rowScale(r), 2)
-    .for (var k=0; k<64; k++) {
-        .var c = k-16
-        .if (c > 16) .eval c = 0
-        .byte round(c*kc/16) & $ff
-    }
-}
+// road.asm: 4.5 k and 8 k for a road curve k = -32..32 (index k + 32)
+k45L:        .fill 65, <floor(4.5*[i-32])
+k45H:        .fill 65, >floor(4.5*[i-32])
+k8L:         .fill 65, <[8*[i-32]]
+k8H:         .fill 65, >[8*[i-32]]
 pShift:
 .for (var r=0; r<NROWS; r++) {
     .for (var k=0; k<128; k++) {
@@ -5095,52 +4393,7 @@ starMap:     .fill 768, STARMAP.get(i)
 //  Sprites: hover kart seen from behind, scaled copies made here
 //  . = transparent  a = black outline  b = racer colour  c = yellow glow
 // ---------------------------------------------------------------------
-// a go-kart from behind: front tyres high and small, big rear tyres with
-// turning treads (two frames), the driver's helmet, tail lights, a shadow
-.var kartA = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "..........aaaa..........",
-    ".........abbbba.........",
-    ".........abccba.........",
-    ".aaaa....aabbaa....aaaa.",
-    ".aaaa..aaabbbbaaa..aaaa.",
-    ".aaaa.abbbbbbbbbba.aaaa.",
-    "......abbbbbbbbbba......",
-    "....aaabbbbaaaabbbbaaa..",
-    "aaaaa.abbbaccabbba.aaaaa",
-    "aacaaabbbbbbbbbbbbaaacaa",
-    "aaaaaabccbbbbbbccbaaaaaa",
-    "aacaaaaaaaaaaaaaaaaaacaa",
-    "aaaaa..............aaaaa",
-    ".aaa................aaa.",
-    "..aaaaaaaaaaaaaaaaaaaa..",
-    "........................",
-    "........................",
-    "........................").lock()
-.var kartB = List().add(
-    "........................",
-    "........................",
-    "........................",
-    "..........aaaa..........",
-    ".........abbbba.........",
-    ".........abccba.........",
-    ".aaaa....aabbaa....aaaa.",
-    ".aaaa..aaabbbbaaa..aaaa.",
-    ".aaaa.abbbbbbbbbba.aaaa.",
-    "......abbbbbbbbbba......",
-    "....aaabbbbaaaabbbbaaa..",
-    "aacaa.abbbaccabbba.aacaa",
-    "aaaaaabbbbbbbbbbbbaaaaaa",
-    "aacaaabccbbbbbbccbaaacaa",
-    "aaaaaaaaaaaaaaaaaaaaaaaa",
-    "aacaa..............aacaa",
-    ".aaa................aaa.",
-    "..aaaaaaaaaaaaaaaaaaaa..",
-    "........................",
-    "........................",
-    "........................").lock()
+
 
 .function sprPix(rows, x, y) {
     .var ch = rows.get(y).charAt(x)
@@ -5577,22 +4830,28 @@ emitSprite(oShadow, 1.0)
             .eval SL_CS.set(4096 + CL2*8 + p*8 + l, v)
         }
     }
-    .if (nextCode.get(0) > [OPPTURN2-SLOPECS0]/8) .error "slope charset 0 runs into the kart sprites"
-    .if (nextCode.get(2) > [PBUF-SLOPECS2]/8) .error "slope charset 2 runs into the player's sprites"
+    .if (nextCode.get(0) > [$6d80-SLOPECS0]/8) .error "slope charset 0 runs into the player's sprites"
+    .if (nextCode.get(1) > [$75c0-SLOPECS1]/8) .error "slope charset 1 runs into the player's sprites"
+    .if (nextCode.get(2) > [$7e00-SLOPECS2]/8) .error "slope charset 2 runs into the player's sprites"
     .print "slope records: " + SL_RECOFS.size() + ", pool " + SL_POOL.size() + " bytes"
 }
 
 *=SLOPECS0 "Slope charsets"
-             .fill OPPTURN2-SLOPECS0, SL_CS.get(i)
+             .fill $6d80-SLOPECS0, SL_CS.get(i)
+    .for (var i=0; i<6; i++) emitPlayer(i)          // the player's kart (kart.asm)
+             .fill OPPTURN2-$6f00, SL_CS.get($6f00-SLOPECS0+i)
     emitKart(kR1A, 1.0, 24, 12)
     emitKart(kR1A, 0.75, 24, 0)
     emitKart(kR1A, 0.75, 24, 12)
-             .fill 2048, SL_CS.get(2048+i)
-             .fill PBUF-SLOPECS2, SL_CS.get(4096+i)
-    emitKart(kL2A, 1.0, 24, 0)          // PBUF: the player's hard turns
-    emitKart(kL2A, 1.0, 24, 12)
-    emitKart(kR2A, 1.0, 24, 0)
-    emitKart(kR2A, 1.0, 24, 12)
+             .fill $75c0-$7000, SL_CS.get(2048+i)
+    .for (var i=6; i<14; i++) emitPlayer(i)
+             .fill $7800-$77c0, SL_CS.get(2048+$7c0+i)
+             .fill $7e00-$7800, SL_CS.get(4096+i)
+    .for (var i=14; i<17; i++) emitPlayer(i)
+             .fill PBUF-$7ec0, SL_CS.get(4096+$6c0+i)
+    .for (var i=17; i<21; i++) emitPlayer(i)
+*=$67c0 "Player sprite"
+    emitPlayer(21)
 
 *=$8000 "Slope tables"
 rowWT:       .fill 13, rowW(i)
@@ -5602,14 +4861,6 @@ dHiB:        .fill 26, sideHi(floor(i/2), i&1) + 128
 subL:        .fill 26, <[slRecPairs + 2*SL_SUBOFS.get(i)]
 subH:        .fill 26, >[slRecPairs + 2*SL_SUBOFS.get(i)]
 hiBits:      .byte $00, $40, $80, $c0
-// 80 + curve shift per boundary: [curve+16][boundary], 16 bytes per curve
-csT:
-.for (var k=0; k<33; k++) {
-    .for (var b=0; b<16; b++) {
-        .var kc = 48*pow(max(0, 1-bScale(min(b,13))), 2)
-        .byte 80 + round([k-16]*kc/16)
-    }
-}
 .function psSign(k, b) { .if (psVal(k, b) < 0) .return $ff
     .return 0 }
 .function recByte(i) {
@@ -5625,6 +4876,9 @@ slRecPairs:  .fill 2*SL_RECOFS.size(), recByte(i)
 slPool:      .fill SL_POOL.size(), SL_POOL.get(i)
 
 #import "front.asm"
+#if SHOT
+#import "shot.asm"
+#endif
 #if NET
 #import "netgame.asm"
 #else
