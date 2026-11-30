@@ -43,16 +43,100 @@ vPwl:  .fill 3, 0
 vPwh:  .fill 3, 0
 vDrum: .fill 3, 0
 vWav:  .fill 3, 0
-mFt:   .byte 0
-mV:    .byte 0
-mS:    .byte 0
-mT:    .byte 0
-mT3:   .byte 0
-mFl:   .byte 0
-mFh:   .byte 0
-mDl:   .byte 0
-mDh:   .byte 0
-mCut:  .byte 0
-mCd:   .byte 0
-mStart: .byte 0                 // 1 once the tune has started
+// ---------------------------------------------------------------------
+//  The tune (A minor). Patterns: iN instrument, dN length in sixteenths,
+//  a note name (C4 = MIDI 60) or r for a rest. Order lists: transpose/pattern.
+// ---------------------------------------------------------------------
+.function ntOf(s) {
+    .var l = s.charAt(0)
+    .var v = 0
+    .if (l == "D") .eval v = 2
+    .if (l == "E") .eval v = 4
+    .if (l == "F") .eval v = 5
+    .if (l == "G") .eval v = 7
+    .if (l == "A") .eval v = 9
+    .if (l == "B") .eval v = 11
+    .var i = 1
+    .if (s.charAt(1) == "#") {
+        .eval v = v + 1
+        .eval i = 2
+    }
+    .return v + 12 * [s.substring(i, i+1).asNumber() + 1]
+}
+.function tokens(s) {
+    .var out = List()
+    .var tok = ""
+    .for (var i=0; i<=s.size(); i++) {
+        .var c = " "
+        .if (i < s.size()) .eval c = s.charAt(i)
+        .if (c == " ") {
+            .if (tok.size() > 0) .eval out.add(tok)
+            .eval tok = ""
+        } else {
+            .eval tok = tok + c
+        }
+    }
+    .return out
+}
+.function patBytes(s) {
+    .var t = tokens(s)
+    .var out = List()
+    .for (var i=0; i<t.size(); i++) {
+        .var k = t.get(i)
+        .var c = k.charAt(0)
+        .if (c == "i") {
+            .eval out.add($60 + k.substring(1, k.size()).asNumber())
+        } else .if (c == "d") {
+            .eval out.add($7f + k.substring(1, k.size()).asNumber())
+        } else .if (c == "r") {
+            .eval out.add(0)
+        } else {
+            .eval out.add(ntOf(k))
+        }
+    }
+    .eval out.add($ff)
+    .return out
+}
+// "tr/pat ..." for the intro and the part that repeats
+.function ordBytes(intro, loop) {
+    .var out = List()
+    .var cur = 999
+    .for (var part=0; part<2; part++) {
+        .var t = tokens(part == 0 ? intro : loop)
+        .if (part == 1) .eval cur = 999
+        .var lp = out.size()
+        .for (var i=0; i<t.size(); i++) {
+            .var k = t.get(i)
+            .var sl = 0
+            .for (var j=0; j<k.size(); j++) .if (k.charAt(j) == "/") .eval sl = j
+            .var tr = k.substring(0, sl).asNumber()
+            .if (tr != cur) .eval out.add($a0 + tr)
+            .eval cur = tr
+            .eval out.add(k.substring(sl+1, k.size()).asNumber())
+        }
+        .if (part == 1) {
+            .eval out.add($ff)
+            .eval out.add(lp)
+        }
+    }
+    .return out
+}
+
+.var ORD = List().add(
+    ordBytes("0/0 0/0 -4/0 -2/1",
+             "0/0 -4/0 3/0 -2/1 0/0 -4/0 -2/0 -5/1  0/0 -4/0 3/0 -2/1 0/0 -4/0 -2/0 -5/1  5/0 0/0 5/0 -5/1 -4/0 -2/0 0/0 0/1  -4/0 -2/0 -5/0 0/1"),
+    ordBytes("-12/6 -12/6 -12/6 -12/6",
+             "-12/7 -12/7 -12/8 -12/9"),
+    ordBytes("0/2 0/2 -4/4 -2/4",
+             "0/3 -4/4 3/4 -2/4 0/3 -4/4 -2/4 -5/5  0/3 -4/4 3/4 -2/4 0/3 -4/4 -2/4 -5/5  5/3 0/3 5/3 -5/4 -4/4 -2/4 0/3 0/3  -4/4 -2/4 -5/3 0/3")
+)
+
+.var ordAdr = List()
+.for (var v=0; v<3; v++) {
+    .eval ordAdr.add(*)
+    .var b = ORD.get(v)
+    .fill b.size(), b.get(i)
+}
+ordLo:       .fill 3, <ordAdr.get(i)
+ordHi:       .fill 3, >ordAdr.get(i)
 .assert "music tables fit below the object sprites", * <= OBJSPR, true

@@ -290,4 +290,18 @@ done:   sta mFh
         rts
 }
 
+// player state that is not per voice, and the empty pattern the voices start on
+mFt:   .byte 0
+mV:    .byte 0
+mS:    .byte 0
+mT:    .byte 0
+mT3:   .byte 0
+mFl:   .byte 0
+mFh:   .byte 0
+mDl:   .byte 0
+mDh:   .byte 0
+mCut:  .byte 0
+mCd:   .byte 0
+mStart: .byte 0                 // 1 once the tune has started
+mEndPat:     .byte $ff
 .assert "music code fits below the kart tables", * <= kTgL, true

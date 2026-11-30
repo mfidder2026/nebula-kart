@@ -30,6 +30,8 @@
 .label PANELCS  = $f800
 .const PROW     = 17
 .const PLINE    = 51+8*PROW     // the panel's first raster line (a badline)
+.const LCOLMAX  = PLINE-4-HORIZON // the last road line with a colour change: below it the
+                                //   interrupt would not reach the panel split in time
 .const D018P    = [[[PSCR-$c000]/$400]<<4] | [[[PANELCS-$c000]/$800]<<1]
 .const MAPCOL   = 12            // the map: 28 x 7 cells = 112 x 56 multicolour pixels
 .const MAPROW   = 18
@@ -2364,15 +2366,15 @@ initSound: {
 !:      sta $d400,x
         dex
         bpl !-
-        lda #$0f
-        sta $d418               // volume 15
-        lda #$08
-        sta $d403               // engine: pulse 50%
+        lda #$41                // the engine through the filter (resonance 4)
+        sta $d417
+        lda #$1f
+        sta $d418               // low pass, volume 15
         lda #$00
         sta $d405
         lda #$a0
         sta $d406
-        lda #$41
+        lda #$21                // engine: sawtooth
         sta $d404
         lda #$00
         sta $d40c
@@ -2385,24 +2387,44 @@ initSound: {
 
 // once per tick
 sound: {
-        // engine: freq hi = 5 + speed/64, a little rumble in the low byte
+        // engine: a low sawtooth, $0300 + 2 * speed (about 45-200 Hz),
+        // its pitch wobbling a little; the filter opens with the speed
+        lda tickCnt
+        and #7
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta engT
         lda spdLo
         asl
+        tax
         lda spdHi
         rol
+        tay
+        txa
+        clc
+        adc engT
+        sta $d400
+        tya
+        adc #3
+        sta $d401
+        lda spdLo               // cutoff: $14 + speed / 32
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        sta engT
+        lda spdHi
+        asl
         asl
         asl
         clc
-        adc #5
-        sta $d401
-        lda tickCnt
-        and #3
-        asl
-        asl
-        asl
-        asl
-        asl
-        sta $d400
+        adc engT
+        adc #$14
+        sta $d416
         // effect
         lda sfxT
         beq done
@@ -2418,6 +2440,8 @@ off:    lda sfxW
         sta $d40b               // gate off
         rts
 }
+
+engT:   .byte 0
 
 // A = effect number
 sfxStart: {
@@ -3929,7 +3953,11 @@ zlo:         .fill NLINES, round(KZ/[i+1]) & $ff
     .return HORIZON+l }
 lineRas:     .fill NLINES, lineR(i)
 
-// distance (D/2) -> road line, $ff = not visible
+// distance (D/2) -> road line, $ff = not visible. The nearest lines are
+// held at LSPRMAX: a sprite reaching down to the raster line before the
+// panel would steal the cycles of its timed split (the panel's first row
+// would then show the wrong screen).
+.const LSPRMAX = PLINE-3-HORIZON
 lineFromD:
 .for (var i=0; i<256; i++) {
     .var d = i*2+1
@@ -3937,7 +3965,7 @@ lineFromD:
     .if (d < 78 || l > NLINES-1 || l < 8) {
         .byte $ff
     } else {
-        .byte l
+        .byte min(l, LSPRMAX)
     }
 }
 
@@ -4618,6 +4646,7 @@ emitSprite(oShadow, 1.0)
 // =====================================================================
 .function bScale(b) { .return [8*b+1]/NLINES }          // scale at row boundary b
 .function rowW(r) { .return r<9 ? 1 : 2 }               // edge line width per row
+.function rowSL(r) { .return 2 }                        // raster lines per step of the edge (1 needs too many codes)
 // edge change per row the tables are built for (left side; right = mirrored)
 .var dLoL = List().add(-17,-17,-17,-15,-17,-15,-15,-14,-13,-13,-14,-12,-10).lock()
 .var dHiL = List().add(  9,  8,  7,  7,  7,  7,  6,  5,  5,  4,  5,  5, 4).lock()
@@ -4652,20 +4681,31 @@ emitSprite(oShadow, 1.0)
                 .var w = rowW(r)
                 .for (var d=sideLo(r,s); d<=sideHi(r,s); d++) {
                     .for (var f=0; f<4; f++) {
-                        // per 2-line step k the line runs from the edge at the
-                        // step's top to the edge at its bottom (plus its width):
-                        // one unbroken line, also where the edge is nearly flat
+                        // per step k (rowSL raster lines) the line runs from the edge
+                        // at the step's top to the edge at its bottom: one unbroken line,
+                        // also where the edge is nearly flat. Far rows (w = 1):
+                        // just that, at least one pixel wide, so that a distant
+                        // line stays thin; nearer rows: plus w, thicker towards
+                        // the kart
                         .var xs = List()
                         .var xe = List()
                         .var rmin = 999
                         .var rmax = -999
-                        .for (var k=0; k<4; k++) {
-                            .var xa = f + floor(d*2*k/8)
-                            .var xb = f + floor(d*[2*k+2]/8)
-                            .eval xs.add(min(xa, xb))
-                            .eval xe.add(max(xa, xb) + w)
-                            .eval rmin = min(rmin, min(xa, xb))
-                            .eval rmax = max(rmax, max(xa, xb) + w)
+                        .var sl = rowSL(r)
+                        .for (var k=0; k<8/sl; k++) {
+                            .var xa = f + floor(d*sl*k/8)
+                            .var xb = f + floor(d*sl*[k+1]/8)
+                            .var x0 = min(xa, xb)
+                            // (at the steepest slope of a row's range the game may
+                            // have cut the slope: there the first and last step keep
+                            // the width on top, to meet the next row)
+                            .var cut = d == sideLo(r,s) || d == sideHi(r,s)
+                            .var inner = !cut || [k > 0 && k < 8/sl-1]
+                            .var x1 = w == 1 && inner ? max(max(xa, xb), x0+1) : max(xa, xb) + w
+                            .eval xs.add(x0)
+                            .eval xe.add(x1)
+                            .eval rmin = min(rmin, x0)
+                            .eval rmax = max(rmax, x1)
                         }
                         .var j0 = floor(rmin/4)
                         .var j1 = floor([rmax-1]/4)
@@ -4674,7 +4714,7 @@ emitSprite(oShadow, 1.0)
                         .for (var j=j0; j<=j1; j++) {
                             .var bytes = List()
                             .var key = ""
-                            .for (var k=0; k<4; k++) {
+                            .for (var k=0; k<8/sl; k++) {
                                 .var v = 0
                                 .for (var p=0; p<4; p++) {
                                     .var x = 4*j+p
@@ -4700,10 +4740,7 @@ emitSprite(oShadow, 1.0)
                                 .if (code > 255) .error "slope charset " + band + " full"
                                 .eval nextCode.set(band, code+1)
                                 .eval h.put(key, code)
-                                .for (var k=0; k<4; k++) {
-                                    .eval SL_CS.set(band*2048 + code*8 + 2*k, bytes.get(k))
-                                    .eval SL_CS.set(band*2048 + code*8 + 2*k+1, bytes.get(k))
-                                }
+                                .for (var l=0; l<8; l++) .eval SL_CS.set(band*2048 + code*8 + l, bytes.get(floor(l/sl)))
                             }
                             .eval rec.add(code)
                             .eval rkey = rkey + toIntString(code) + ","

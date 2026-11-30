@@ -48,6 +48,8 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
 - **Brake for the bends:** the force that pushes you out of a curve grows with the square of
   your speed. At top speed a hairpin pushes harder than you can steer: brake first.
 - **Off the road** (beyond the edge lines) you slow down.
+- **Engine sound:** a low sawtooth (about 45 Hz standing still, 200 Hz at top speed) whose pitch
+  wobbles a little, through a low-pass filter that opens as you go faster.
 - **Title screen** with music, a high-score table with name entry, and a demo race when nobody
   presses fire.
 - **Title music:** an original tune in the style of the mid-80s C64 composers. A pulse bass
@@ -71,6 +73,12 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
     step's top to where it is at its bottom, so the line stays unbroken also where a bend
     makes it nearly flat. The range of slopes each row is built for was measured in the game
     (a test build records the slope every row asks for, over whole laps on every track).
+  - **Perspective in the edge lines:** in the far rows (0-8) a step is only as wide as the
+    edge moves in it, at least one multicolour pixel, so a distant line stays thin. In the
+    near rows (9-12) every step is two pixels wider, so the line gets thicker towards the
+    kart. Only at the steepest slope of a row's range, where the game may have cut the slope,
+    the first and last step of the row keep the extra width, so the line still meets the
+    next row.
   - **Red and white stripes** on the edges: the edge line is `$d023`, and the colour list
     changes it at the raster line where each 32-unit stripe begins. From road line 28 on (where
     a stripe is at least 3 lines tall); further away the edge keeps the track's colour.
@@ -90,6 +98,12 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
   - At the end of the road's last raster line an interrupt switches the background (cycle 61,
     in the right border), the VIC bank `$dd00` and `$d018` (cycles 2 and 6 of the badline). The
     frame interrupt switches back.
+  - That timing only works when nothing steals the CPU around the split. No colour change is
+    placed below raster line 183 (road line `LCOLMAX`): a stripe or the start/finish line
+    further down would keep the interrupt busy until the panel's first row had already been
+    fetched from the road's screen (a row of junk). The nearest karts are drawn with their
+    bottom at raster line 184 at most (`LSPRMAX`), so no sprite DMA falls on the line the split
+    waits for.
   - The map is drawn when a race starts, from 128 points per track (`tools/trackmap.py`): a
     brush puts multicolour pixels into characters that are taken as they are needed (the edge
     first, then the asphalt over it, then the start/finish line).
@@ -214,6 +228,8 @@ Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Asse
   (`dsMin`, `dsMax`), to check the slope character sets.
 - `IRQCHKC`, `IRQCHKS` (with `SHOT`): count the colour changes and charset switches that did not
   land on their raster line (`chkCol`, `chkSw`).
+- `PANELCHK` (with `SHOT`): counts the panel splits that came after the panel's first line
+  (`chkPan`, of `chkPanN`).
 - `NOSTRIPES`: no stripes on the edges.
 - `MUSICTEST`: stays on the title screen, so the whole tune can be recorded.
 - After every render the program passes the label `sweep_brk`: a tool can stop there and read

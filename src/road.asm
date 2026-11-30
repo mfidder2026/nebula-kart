@@ -528,7 +528,7 @@ stripes: {
         sec
         sbc #16
 sl:     sta hb
-        cmp hD2+NLINES-1        // below the last line: done
+        cmp hD2+LCOLMAX         // below the last line with colour changes: done
         bcc done
         beq done
         tax
@@ -622,7 +622,7 @@ startLine: {
         ror
         tay                     // D / 4
         lda lnD4,y
-        cmp #NLINES
+        cmp #LCOLMAX+1
         bcs out                 // too near (under the kart) or too far
         sta zx0                 // first road line of the band
         tya
@@ -631,7 +631,7 @@ startLine: {
         bcc bottom
         tay
         lda lnD4,y
-        cmp #NLINES
+        cmp #LCOLMAX+1
         bcs bottom
         sta zx1
         // the IRQ needs 3 raster lines between two colour changes
@@ -641,7 +641,7 @@ startLine: {
         bcs !+
         lda zx0
         adc #3                  // (C clear)
-        cmp #NLINES
+        cmp #LCOLMAX+1
         bcs bottom
         sta zx1
 !:      // the end first: the road colour again

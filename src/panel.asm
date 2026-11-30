@@ -563,6 +563,18 @@ late:   ldx zc
 psw:    sta $d021
         stx $dd00
         sty $d018
+#if PANELCHK
+        lda $d012               // test build: count the splits that missed the badline
+        cmp #PLINE
+        beq !+
+        inc chkPan
+        bne !+
+        inc chkPan+1
+!:      inc chkPanN
+        bne !+
+        inc chkPanN+1
+!:
+#endif
         .assert "the timed panel split stays in one page", >w, >d
         lda pC22
         sta $d022
@@ -604,5 +616,9 @@ psw:    sta $d021
         ldy zsy
         rti
 }
+#if PANELCHK
+chkPan:  .word 0                // splits after the panel's first line
+chkPanN: .word 0                // all splits
+#endif
 pC22:   .byte 8                 // the map: ground, asphalt
 pC23:   .byte 12
