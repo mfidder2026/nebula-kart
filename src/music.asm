@@ -304,4 +304,13 @@ mCut:  .byte 0
 mCd:   .byte 0
 mStart: .byte 0                 // 1 once the tune has started
 mEndPat:     .byte $ff
+
+// the race's engine sound (race.asm, sound): work bytes and the three gears
+engT:   .byte 0, 0, 0, 0
+// engine gears: from speed, base pitch, k (pitch = base + d + d >> k)
+gearSL: .byte <$000, <$190, <$320
+gearSH: .byte >$000, >$190, >$320
+gearBL: .byte <$0240, <$0380, <$0420
+gearBH: .byte >$0240, >$0380, >$0420
+gearK:  .byte 0, 1, 2
 .assert "music code fits below the kart tables", * <= kTgL, true

@@ -371,6 +371,8 @@ lamps:  lda #2                  // red
         bne light
 green:  cmp #1
         bne gOff
+        lda timeM               // only in the race's first minute (the seconds
+        bne gOff                // come round to 0 again every minute)
         lda #0
         sta sDy
         lda timeS               // GO: green; a second later it flies away

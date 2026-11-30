@@ -563,6 +563,8 @@ late:   ldx zc
 psw:    sta $d021
         stx $dd00
         sty $d018
+        lda #$08                // the message row hires: the kart names have
+        sta $d016               // colours 8-15, which multicolour would turn to blocks
 #if PANELCHK
         lda $d012               // test build: count the splits that missed the badline
         cmp #PLINE
@@ -605,6 +607,42 @@ psw:    sta $d021
             lda pIcC+i
             sta $d027+i
         }
+        lda $d012               // multicolour again for the map, from row 18
+        cmp #MCLINE-1
+        bcc !+
+        jmp irqMc.body          // (already there)
+!:      lda #MCLINE-1
+        sta $d012
+        lda #<irqMc
+        sta $fffe
+        lda #>irqMc
+        sta $ffff
+        lda zsa
+        ldx zsx
+        ldy zsy
+        rti
+}
+
+// multicolour on at the end of the message row's last line: written at
+// cycle 61-68, after its last character and before the map's first pixel
+// (row 18 is a badline, so the CPU must be done by cycle 14). No sprite is
+// on these lines: the road's end above them, the map icons start lower.
+irqMc: {
+        sta zsa
+        stx zsx
+        sty zsy
+        asl $d019
+body:   lda #MCLINE
+w:      cmp $d012
+        beq go
+        bcs w
+        bcc wr                  // (past it already: at once)
+go:     ldx #10
+d:      dex
+        bne d
+wr:     lda #$18
+        sta $d016
+        .assert "the timed multicolour switch stays in one page", >w, >d
         lda #FRAMELINE
         sta $d012
         lda #<irqFrame

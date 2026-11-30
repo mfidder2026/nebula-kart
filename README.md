@@ -41,15 +41,15 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
 - **The starter:** a little green alien of our own, with one big eye and two feelers, comes down
   on its hover saucer. On the line of its fishing rod hangs the start light: three round lamps
   turn red one by one from the top, then all three jump to green: GO! A second later it flies
-  away.
+  away, and it stays away for the rest of the race.
 - **Start/finish line:** a white band across the track; the first time over it starts lap 1.
 - **The panel** below the road: the lap, the race time, your position as a big number, your
   speed, a message line, and a map of the whole track with all four karts on it.
 - **Brake for the bends:** the force that pushes you out of a curve grows with the square of
   your speed. At top speed a hairpin pushes harder than you can steer: brake first.
 - **Off the road** (beyond the edge lines) you slow down.
-- **Engine sound:** a low sawtooth (about 45 Hz standing still, 200 Hz at top speed) whose pitch
-  wobbles a little, through a low-pass filter that opens as you go faster.
+- **Engine sound:** a low pulse wave in three gears (about 35-95 Hz) through a fixed low-pass
+  filter: within a gear the pitch climbs with your speed, at each shift it drops back.
 - **Title screen** with music, a high-score table with name entry, and a demo race when nobody
   presses fire.
 - **Title music:** an original tune in the style of the mid-80s C64 composers. A pulse bass
@@ -73,12 +73,11 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
     step's top to where it is at its bottom, so the line stays unbroken also where a bend
     makes it nearly flat. The range of slopes each row is built for was measured in the game
     (a test build records the slope every row asks for, over whole laps on every track).
-  - **Perspective in the edge lines:** in the far rows (0-8) a step is only as wide as the
-    edge moves in it, at least one multicolour pixel, so a distant line stays thin. In the
-    near rows (9-12) every step is two pixels wider, so the line gets thicker towards the
-    kart. Only at the steepest slope of a row's range, where the game may have cut the slope,
-    the first and last step of the row keep the extra width, so the line still meets the
-    next row.
+  - **Thin edge lines:** a step is only as wide as the edge moves in it, at least one
+    multicolour pixel, so a distant line stays thin; towards the kart the edge slants more and
+    the stripes get taller. Only at the steepest slope of a row's range, where the game may
+    have cut the slope, the first and last step of the row get one pixel more, so the line
+    still meets the next row.
   - **Red and white stripes** on the edges: the edge line is `$d023`, and the colour list
     changes it at the raster line where each 32-unit stripe begins. From road line 28 on (where
     a stripe is at least 3 lines tall); further away the edge keeps the track's colour.
@@ -104,6 +103,9 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
     fetched from the road's screen (a row of junk). The nearest karts are drawn with their
     bottom at raster line 184 at most (`LSPRMAX`), so no sprite DMA falls on the line the split
     waits for.
+  - The message row (row 17) is hires: the kart names are in colours 8-15, which multicolour
+    would turn into blocks. A second interrupt switches multicolour back on at the end of that
+    row's last line (cycle 61-68), for the map below; no sprite is on those lines.
   - The map is drawn when a race starts, from 128 points per track (`tools/trackmap.py`): a
     brush puts multicolour pixels into characters that are taken as they are needed (the edge
     first, then the asphalt over it, then the start/finish line).
@@ -118,6 +120,10 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
     road.
   - A switch to the next slope character set is written at the end of the line before a new
     character row (cycles 56-62), after the last character fetch and before the badline.
+    Sprites on the next line can stop the CPU just before that write, so it may land a line
+    late. That is made harmless: every character of the first row after a switch (rows 4 and
+    9) has a code whose top pixel line is the same in the character set before, so that line
+    looks the same whichever set draws it.
   - `$d023` is written first, at cycle 6-12. Stripes keep off badlines, where the CPU may get
     no cycle at all when sprites are on the line.
   - Two colour changes need a little room: a stripe or the start/finish line that falls within

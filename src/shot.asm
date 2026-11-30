@@ -6,7 +6,7 @@
 .const SHOT_TRACK = cmdLineVars.containsKey("SHOT_TRACK") ? cmdLineVars.get("SHOT_TRACK").asNumber() : 0
 .const SHOT_PAT = cmdLineVars.containsKey("SHOT_PAT") ? cmdLineVars.get("SHOT_PAT").asNumber() : 0
 .const HALT_AT = cmdLineVars.containsKey("HALT_AT") ? cmdLineVars.get("HALT_AT").asNumber() : 1000
-*=$3e00 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
+*=$3e80 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
 shotStart: {
 #if SHOTMENU
         lda $dd00               // the choice screen only (to look at it)
@@ -205,6 +205,7 @@ prDL:   .byte 0
 prDH:   .byte 0
 prI:    .byte 0
 #endif
+.assert "the shot test code ends below its data", * <= $3f00, true
 *=$3f00 "Shot data"
 profMax: .fill 16, 0
 shotSlow: .byte 0

@@ -30,6 +30,7 @@
 .label PANELCS  = $f800
 .const PROW     = 17
 .const PLINE    = 51+8*PROW     // the panel's first raster line (a badline)
+.const MCLINE   = PLINE+7        // the message row's last raster line (multicolour on after it)
 .const LCOLMAX  = PLINE-4-HORIZON // the last road line with a colour change: below it the
                                 //   interrupt would not reach the panel split in time
 .const D018P    = [[[PSCR-$c000]/$400]<<4] | [[[PANELCS-$c000]/$800]<<1]
@@ -2366,15 +2367,19 @@ initSound: {
 !:      sta $d400,x
         dex
         bpl !-
-        lda #$41                // the engine through the filter (resonance 4)
+        lda #$61                // the engine through the filter (resonance 6)
         sta $d417
         lda #$1f
         sta $d418               // low pass, volume 15
+        lda #$30                // a fixed cutoff: the engine's buzz filtered off
+        sta $d416
+        lda #$04
+        sta $d403               // engine: pulse 25%
         lda #$00
         sta $d405
-        lda #$a0
+        lda #$70                // (sustain 7: under the effects and the music)
         sta $d406
-        lda #$21                // engine: sawtooth
+        lda #$41                // engine: pulse
         sta $d404
         lda #$00
         sta $d40c
@@ -2387,44 +2392,49 @@ initSound: {
 
 // once per tick
 sound: {
-        // engine: a low sawtooth, $0300 + 2 * speed (about 45-200 Hz),
-        // its pitch wobbling a little; the filter opens with the speed
-        lda tickCnt
-        and #7
-        asl
-        asl
-        asl
-        asl
-        asl
+        // engine: a low pulse wave in three gears (about 35-95 Hz): within
+        // a gear the pitch climbs with the speed, at a shift it drops back.
+        // No vibrato; a little grit from the pulse width changing per tick.
+        // pitch = base + d + d >> k, d = speed - the gear's start
+        ldx #2
+gl:     lda spdLo
+        sec
+        sbc gearSL,x
         sta engT
-        lda spdLo
-        asl
-        tax
         lda spdHi
-        rol
-        tay
-        txa
+        sbc gearSH,x
+        bcs !+
+        dex
+        bpl gl
+!:      sta engT+1
+        sta engT+3
+        lda engT
+        sta engT+2
+        ldy gearK,x
+        beq !+
+sh:     lsr engT+3
+        ror engT+2
+        dey
+        bne sh
+!:      lda engT
         clc
-        adc engT
+        adc engT+2
+        sta engT
+        lda engT+1
+        adc engT+3
+        tay
+        lda engT
+        clc
+        adc gearBL,x
         sta $d400
         tya
-        adc #3
+        adc gearBH,x
         sta $d401
-        lda spdLo               // cutoff: $14 + speed / 32
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        sta engT
-        lda spdHi
-        asl
-        asl
-        asl
-        clc
-        adc engT
-        adc #$14
-        sta $d416
+        lda tickCnt             // pulse width $0400 / $0480 in turn
+        and #1
+        ror
+        ror
+        sta $d402
         // effect
         lda sfxT
         beq done
@@ -2441,7 +2451,7 @@ off:    lda sfxW
         rts
 }
 
-engT:   .byte 0
+// (the engine's tables, engT and gear*, are in music.asm: room after the music player)
 
 // A = effect number
 sfxStart: {
@@ -4645,7 +4655,7 @@ emitSprite(oShadow, 1.0)
 //  An edge is grass (%00) | a white line (%10: $d023, one colour per track) | asphalt (%01)
 // =====================================================================
 .function bScale(b) { .return [8*b+1]/NLINES }          // scale at row boundary b
-.function rowW(r) { .return r<9 ? 1 : 2 }               // edge line width per row
+.function rowW(r) { .return 1 }                         // edge line width: thin everywhere (codes)
 .function rowSL(r) { .return 2 }                        // raster lines per step of the edge (1 needs too many codes)
 // edge change per row the tables are built for (left side; right = mirrored)
 .var dLoL = List().add(-17,-17,-17,-15,-17,-15,-15,-14,-13,-13,-14,-12,-10).lock()
@@ -4659,7 +4669,8 @@ emitSprite(oShadow, 1.0)
     .var SL_CS = List()
     .for (var i=0; i<3*2048; i++) .eval SL_CS.add(0)
     .var codeMap = List()
-    .var nextCode = List()
+    .var nextCode = List()          // (here: one more than the highest code used)
+    .var usedB = List()             // per charset: the codes taken
     .for (var b=0; b<3; b++) {
         .var h = Hashtable()
         .eval h.put("0,0,0,0,", 0)
@@ -4667,6 +4678,10 @@ emitSprite(oShadow, 1.0)
         .for (var l=0; l<8; l++) .eval SL_CS.set(b*2048 + $55*8 + l, $55)
         .eval codeMap.add(h)
         .eval nextCode.add(1)
+        .var u = Hashtable()
+        .eval u.put("0", 1)
+        .eval u.put("85", 1)
+        .eval usedB.add(u)
     }
     .var SL_POOL = List()
     .var SL_RECOFS = List()
@@ -4701,7 +4716,8 @@ emitSprite(oShadow, 1.0)
                             // the width on top, to meet the next row)
                             .var cut = d == sideLo(r,s) || d == sideHi(r,s)
                             .var inner = !cut || [k > 0 && k < 8/sl-1]
-                            .var x1 = w == 1 && inner ? max(max(xa, xb), x0+1) : max(xa, xb) + w
+                            .var wk = w
+                            .var x1 = wk == 1 && inner ? max(max(xa, xb), x0+1) : max(xa, xb) + wk
                             .eval xs.add(x0)
                             .eval xe.add(x1)
                             .eval rmin = min(rmin, x0)
@@ -4735,10 +4751,34 @@ emitSprite(oShadow, 1.0)
                             .if (h.containsKey(key)) {
                                 .eval code = h.get(key)
                             } else {
-                                .eval code = nextCode.get(band)
-                                .if (code == $55) .eval code = code+1
-                                .if (code > 255) .error "slope charset " + band + " full"
-                                .eval nextCode.set(band, code+1)
+                                // The first row after a charset switch (4: line 115,
+                                // 9: line 155): a code whose top pixel line is the
+                                // same in the charset before. Sprite DMA can push the
+                                // switch past the badline; then that line is drawn
+                                // with the old charset and still looks right.
+                                .eval code = -1
+                                .var ub = usedB.get(band)
+                                .if (r == 4 || r == 9) {
+                                    .var ua = usedB.get(band-1)
+                                    .for (var c=1; c<256 && code<0; c++) {
+                                        .if (!ub.containsKey("" + c) && ua.containsKey("" + c)
+                                             && SL_CS.get([band-1]*2048 + c*8) == bytes.get(0)) .eval code = c
+                                    }
+                                    .if (code < 0) {
+                                        // none: a code free in both, the pattern in both
+                                        .for (var c=1; c<256 && code<0; c++) {
+                                            .if (!ub.containsKey("" + c) && !ua.containsKey("" + c)) .eval code = c
+                                        }
+                                        .eval ua.put("" + code, 1)
+                                        .eval nextCode.set(band-1, max(nextCode.get(band-1), code+1))
+                                        .for (var l=0; l<8; l++) .eval SL_CS.set([band-1]*2048 + code*8 + l, bytes.get(floor(l/sl)))
+                                    }
+                                } else {
+                                    .for (var c=1; c<256 && code<0; c++) .if (!ub.containsKey("" + c)) .eval code = c
+                                }
+                                .if (code < 0) .error "slope charset " + band + " full"
+                                .eval ub.put("" + code, 1)
+                                .eval nextCode.set(band, max(nextCode.get(band), code+1))
                                 .eval h.put(key, code)
                                 .for (var l=0; l<8; l++) .eval SL_CS.set(band*2048 + code*8 + l, bytes.get(floor(l/sl)))
                             }
@@ -4758,7 +4798,7 @@ emitSprite(oShadow, 1.0)
         }
     }
     .eval SL_SUBOFS.add(SL_RECOFS.size())
-    .for (var b=0; b<3; b++) .print "slope charset " + b + ": " + nextCode.get(b) + " codes"
+    .for (var b=0; b<3; b++) .print "slope charset " + b + ": codes up to " + nextCode.get(b) + ", " + [usedB.get(b).keys().size()-2] + " used"
     .if (nextCode.get(0) > [$6d80-SLOPECS0]/8) .error "slope charset 0 runs into the player's sprites"
     .if (nextCode.get(1) > [$7600-SLOPECS1]/8) .error "slope charset 1 runs into the player's sprites"
     .if (nextCode.get(2) > [LIGHTSPR-SLOPECS2]/8) .error "slope charset 2 runs into the light sprite"
