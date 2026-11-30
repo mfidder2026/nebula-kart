@@ -2,7 +2,8 @@
 
 Reads the five tracks (steps, curve) from src/front.asm and walks each lap:
 the heading turns with the curve, straights and bends get a length so that
-the lap closes. Out comes, per track and for each of the 128 steps, the
+the lap closes. Each track is turned to lie along the wide map, with room
+above and below it. Out comes, per track and for each of the 128 steps, the
 position on the map in the panel below the road (in multicolour pixels);
 the game draws the map itself from these points."""
 import math, os, re
@@ -57,18 +58,35 @@ def shape(cl):
 # 2 x 1 screen pixels), a border left for the brush that draws the track
 MW, MH = 112, 56
 BX, BY = 2, 3                     # brush half width / height (multicolour pixels)
+GX, GY = 3, 4                     # empty space left/right and above/below the drawn track
 out = ["// made by tools/trackmap.py from the tracks in front.asm: do not edit",
        "// per track and step: the position on the panel map (multicolour pixels)"]
 mx_all, my_all = [], []
-for t, seg in enumerate(tracks):
-    pts = shape(steps(seg))
+sw, sh = 2 * (MW - 1 - 2 * (BX + GX)), MH - 1 - 2 * (BY + GY)
+
+
+def fit(pts):
+    """the scale (screen pixels per unit) that fits the box; x counts double"""
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
-    # one scale in screen pixels: x counts double (wide multicolour pixels)
-    sw, sh = 2 * (MW - 1 - 2 * BX), MH - 1 - 2 * BY
-    sc = min(sw / (max(xs) - min(xs)), sh / (max(ys) - min(ys)))
-    ox = BX + (MW - 1 - 2 * BX - (max(xs) - min(xs)) * sc / 2) / 2
-    oy = BY + (MH - 1 - 2 * BY - (max(ys) - min(ys)) * sc) / 2
+    return min(sw / (max(xs) - min(xs)), sh / (max(ys) - min(ys)))
+
+
+def turned(pts, a):
+    ca, sa = math.cos(a), math.sin(a)
+    return [(px * ca - py * sa, px * sa + py * ca) for px, py in pts]
+
+
+for t, seg in enumerate(tracks):
+    pts = shape(steps(seg))
+    # turn the track so that it lies along the wide map and fills it best
+    best = max(range(0, 180, 2), key=lambda d: fit(turned(pts, math.radians(d))))
+    pts = turned(pts, math.radians(best))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    sc = fit(pts)
+    ox = BX + GX + (MW - 1 - 2 * (BX + GX) - (max(xs) - min(xs)) * sc / 2) / 2
+    oy = BY + GY + (MH - 1 - 2 * (BY + GY) - (max(ys) - min(ys)) * sc) / 2
     mx_all.append([round(ox + (px - min(xs)) * sc / 2) for px, py in pts])
     my_all.append([round(oy + (py - min(ys)) * sc) for px, py in pts])
     gap = max(max(abs(mx_all[-1][i] - mx_all[-1][i - 1]), abs(my_all[-1][i] - my_all[-1][i - 1])) for i in range(128))

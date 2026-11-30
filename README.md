@@ -50,6 +50,11 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
 - **Off the road** (beyond the edge lines) you slow down.
 - **Title screen** with music, a high-score table with name entry, and a demo race when nobody
   presses fire.
+- **Title music:** an original tune in the style of the mid-80s C64 composers. A pulse bass
+  bounces between octaves under a slowly sweeping filter. Chord arpeggios at frame rate are cut
+  by kick, snare and hi-hat. The lead has a pulse-width sweep and delayed vibrato, fast runs, and
+  a note that dives at the end of a phrase. Every note uses a hard restart. The tune carries on
+  across the title, the demo and the menus instead of starting again.
 
 ## Technical notes
 
@@ -88,6 +93,8 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
   - The map is drawn when a race starts, from 128 points per track (`tools/trackmap.py`): a
     brush puts multicolour pixels into characters that are taken as they are needed (the edge
     first, then the asphalt over it, then the start/finish line).
+  - Each track is turned to the angle at which it fills the wide map best. It is drawn as large
+    as fits with at least 4 pixels free above and below it.
   - The four kart icons on the map are sprites 0-3, used again below the player's kart: their
     positions are set right after the split.
 - **Colour changes per raster line** (`$d021`-`$d023`, `$d016`, `$d018`) come from a sorted list
@@ -148,7 +155,10 @@ the energy cells, launch pads, rocks and roadside objects are off in a one-playe
   - This is the basis for a lockstep network version.
 - **Memory:**
   - The front end (title, music, high scores, game flow, tracks) follows the slope tables (from
-    about `$A2F0`).
+    about `$A348`).
+  - The title music is split over three free blocks: the init, play routine and tune in the
+    front end, the player's core after the big tables (up to `$CE7F`), and its tables,
+    instruments and state after the starter sprites (`$48C0`-`$49FF`).
   - The C128 monitor code is stored at `$5000` and `$6000` in the file and copied to `$E000`
     at start.
 
@@ -205,6 +215,7 @@ Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Asse
 - `IRQCHKC`, `IRQCHKS` (with `SHOT`): count the colour changes and charset switches that did not
   land on their raster line (`chkCol`, `chkSw`).
 - `NOSTRIPES`: no stripes on the edges.
+- `MUSICTEST`: stays on the title screen, so the whole tune can be recorded.
 - After every render the program passes the label `sweep_brk`: a tool can stop there and read
   the road rows just drawn.
 
@@ -218,7 +229,8 @@ Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Asse
 | `src/shot.asm` | Test build: scripted races, screenshots and timing |
 | `src/panel.asm` | The panel below the road: race data, the track map, the kart icons, the split |
 | `src/gen/maps.asm` | The map points per track and step, made by `tools/trackmap.py` from `front.asm` |
-| `tools/trackmap.py` | Walks each lap and scales it to the panel's map |
+| `tools/trackmap.py` | Walks each lap, turns it and scales it to the panel's map |
+| `src/music.asm`, `src/musictab.asm`, `src/musictune.asm` | The title music: player, instruments, the tune |
 | `src/front.asm` | Title screen, music, high scores, game flow, the cup, colour themes, track layouts |
 | `src/vdc.asm` | The C128 80-column race monitor |
 | `src/netgame.asm`, `src/netgame.inc` | The network build (`-define NET`) for Commodore64_Gameserver |

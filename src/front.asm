@@ -67,7 +67,11 @@ play:   lda #1
         jmp go
 up:     lda #0
         sta fireLock
-cnt:    inc titleLo
+cnt:
+#if MUSICTEST
+        jmp loop                // test build: stay on the title, the tune keeps playing
+#endif
+        inc titleLo
         bne !+
         inc titleHi
 !:      lda titleHi
@@ -1144,123 +1148,7 @@ trkLo:       .fill NTRACKS, <trkAdr.get(i)
 trkHi:       .fill NTRACKS, >trkAdr.get(i)
 segLo:       .fill NTRACKS, <segAdr.get(i)
 segHi:       .fill NTRACKS, >segAdr.get(i)
-
-// ---------------------------------------------------------------------
-//  Title music: lead (pulse), arpeggio (triangle), bass (saw); 64 steps
-// ---------------------------------------------------------------------
-musicInit: {
-        ldx #$18
-        lda #0
-!:      sta $d400,x
-        dex
-        bpl !-
-        lda #$0f
-        sta $d418
-        lda #$00
-        sta $d402
-        lda #$06
-        sta $d403               // lead pulse width
-        lda #$08
-        sta $d405
-        lda #$a6
-        sta $d406
-        lda #$04
-        sta $d40c
-        lda #$00
-        sta $d40d
-        lda #$07
-        sta $d413
-        lda #$00
-        sta $d414
-        lda #0
-        sta mPos
-        sta mFrm
-        sta mGate
-        rts
-}
-
-musicPlay: {
-        lda mGate               // gate on for the notes set last frame
-        beq !+
-        lsr
-        bcc n1
-        ldx #$41
-        stx $d404
-n1:     lsr
-        bcc n2
-        ldx #$11
-        stx $d40b
-n2:     lsr
-        bcc n3
-        ldx #$21
-        stx $d412
-n3:     lda #0
-        sta mGate
-!:      dec mFrm
-        bpl done
-        lda #6
-        sta mFrm
-        ldx mPos
-        ldy tLead,x
-        beq !+
-        lda noteLo,y
-        sta $d400
-        lda noteHi,y
-        sta $d401
-        lda #$40
-        sta $d404
-        lda #1
-        ora mGate
-        sta mGate
-!:      ldy tArp,x
-        beq !+
-        lda noteLo,y
-        sta $d407
-        lda noteHi,y
-        sta $d408
-        lda #$10
-        sta $d40b
-        lda #2
-        ora mGate
-        sta mGate
-!:      ldy tBass,x
-        beq !+
-        lda noteLo,y
-        sta $d40e
-        lda noteHi,y
-        sta $d40f
-        lda #$20
-        sta $d412
-        lda #4
-        ora mGate
-        sta mGate
-!:      inx
-        cpx #64
-        bne !+
-        ldx #0
-!:      stx mPos
-done:   rts
-}
-
-// PAL frequency registers for MIDI notes 0-95
-.function noteReg(n) { .return round(440 * pow(2, [n-69]/12) * 16777216 / 985248) }
-noteLo:      .fill 96, <noteReg(i)
-noteHi:      .fill 96, >noteReg(i)
-
-.var mLead = List().add(
-    69,0,72,0,76,0,74,72,  69,0,0,0,65,0,69,0,
-    72,0,76,0,79,0,76,0,   74,0,0,0,71,0,67,0,
-    69,0,72,0,76,0,81,0,   79,0,77,0,76,0,72,0,
-    74,0,76,0,74,0,71,0,   68,0,71,0,76,0,0,0)
-.var mRoot = List().add(45, 41, 48, 43, 45, 41, 43, 40)
-.var mChord = List().add(
-    List().add(57,60,64), List().add(53,57,60), List().add(60,64,67), List().add(55,59,62),
-    List().add(57,60,64), List().add(53,57,60), List().add(55,59,62), List().add(56,59,64))
-.var arpIdx = List().add(0,1,2,1,0,1,2,1)
-.var bassPat = List().add(0,-1,-1,0,12,-1,0,-1)
-tLead:       .fill 64, mLead.get(i)
-tArp:        .fill 64, mChord.get(floor(i/8)).get(arpIdx.get(i&7))
-tBass:       .fill 64, bassPat.get(i&7) < 0 ? 0 : mRoot.get(floor(i/8)) + bassPat.get(i&7)
+#import "musictune.asm"         // title music: init, play and the tune
 
 // ---------------------------------------------------------------------
 //  Title screen, built at assembly time: logo, stars, texts

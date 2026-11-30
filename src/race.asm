@@ -282,13 +282,11 @@
 .label quitReq  = $97           // 1 = back to the title, 2 = from the demo into a game
 .label demoLo   = $98
 .label demoHi   = $99
-.label mPos     = $9a           // title music: step
-.label mFrm     = $9b           //   frames to the next step
+.label mPtr     = $9a           // title music: pattern pointer ($9a/$9b)
 .label fireLock = $9c
 .label titleLo  = $9d
 .label titleHi  = $9e
 .label posFin   = $9f           // finishing position 0-3
-.label mGate    = $a0           // title music: voices to gate on next frame
 .label hsPos    = $a1           // high score place being entered
 .label hasVdc   = $a2           // 1 = a C128: the race monitor on the 80 columns
 .label vp       = $a3           // 2, VDC text pointer
@@ -4227,6 +4225,8 @@ pShift:
 
 skyMap:      .fill 512, SKYMAP.get(i)
 
+#import "music.asm"             // title music player code (up to $CE7F)
+
 *=ROADCS "Road charset"
              .fill 2048, CSDATA.get(i)
 
@@ -4503,6 +4503,7 @@ skyMap:      .fill 512, SKYMAP.get(i)
         .fill 63, rodByte(floor(i/3), mod(i,3))
         .byte 0
     emitPlayer(6)                   // (at $4880: room in slope charset 1)
+#import "musictab.asm"          // title music tables and state ($48C0-$49FF)
 
 *=OBJSPR "Object sprites"
 .var oArt = List().add(oSpire, oMast, oCrystal, oSignL, oSignR, oTree).lock()
