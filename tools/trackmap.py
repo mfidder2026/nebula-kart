@@ -2,9 +2,9 @@
 
 Reads the five tracks (steps, curve) from src/front.asm and walks each lap:
 the heading turns with the curve, straights and bends get a length so that
-the lap closes. Out come, per track, a hires sprite (24 x 21) with the
-outline and for each of the 128 steps the position on the map (in screen
-pixels of the map sprite, expanded twice)."""
+the lap closes. Out comes, per track and for each of the 128 steps, the
+position on the map in the panel below the road (in multicolour pixels);
+the game draws the map itself from these points."""
 import math, os, re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -53,36 +53,26 @@ def shape(cl):
     return pts[-1:] + pts[:-1]   # point i = the start of step i
 
 
-W, H = 22, 19                     # map pixels used (of 24 x 21), 1 pixel border
+# the map in the panel below the road: MW x MH multicolour pixels (one is
+# 2 x 1 screen pixels), a border left for the brush that draws the track
+MW, MH = 112, 56
+BX, BY = 2, 3                     # brush half width / height (multicolour pixels)
 out = ["// made by tools/trackmap.py from the tracks in front.asm: do not edit",
-       "// per track: the map sprite (hires 24 x 21, 63 bytes), then the kart's",
-       "// position per step on the map (screen pixels, the sprite expanded twice)"]
-spr_all, mx_all, my_all = [], [], []
+       "// per track and step: the position on the panel map (multicolour pixels)"]
+mx_all, my_all = [], []
 for t, seg in enumerate(tracks):
     pts = shape(steps(seg))
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
-    sc = min((W - 1) / (max(xs) - min(xs)), (H - 1) / (max(ys) - min(ys)))
-    ox = 1 + (W - 1 - (max(xs) - min(xs)) * sc) / 2
-    oy = 1 + (H - 1 - (max(ys) - min(ys)) * sc) / 2
-    mp = [(ox + (px - min(xs)) * sc, oy + (py - min(ys)) * sc) for px, py in pts]
-    bits = [[0] * 24 for _ in range(21)]
-    for i in range(128):
-        (x0, y0), (x1, y1) = mp[i], mp[(i + 1) % 128]
-        for k in range(9):
-            x = round(x0 + (x1 - x0) * k / 8)
-            y = round(y0 + (y1 - y0) * k / 8)
-            bits[y][x] = 1
-    spr = []
-    for y in range(21):
-        for b in range(3):
-            v = 0
-            for x in range(8):
-                v = v * 2 + bits[y][b * 8 + x]
-            spr.append(v)
-    spr_all.append(spr)
-    mx_all.append([round(2 * x) for x, y in mp])
-    my_all.append([round(2 * y) for x, y in mp])
+    # one scale in screen pixels: x counts double (wide multicolour pixels)
+    sw, sh = 2 * (MW - 1 - 2 * BX), MH - 1 - 2 * BY
+    sc = min(sw / (max(xs) - min(xs)), sh / (max(ys) - min(ys)))
+    ox = BX + (MW - 1 - 2 * BX - (max(xs) - min(xs)) * sc / 2) / 2
+    oy = BY + (MH - 1 - 2 * BY - (max(ys) - min(ys)) * sc) / 2
+    mx_all.append([round(ox + (px - min(xs)) * sc / 2) for px, py in pts])
+    my_all.append([round(oy + (py - min(ys)) * sc) for px, py in pts])
+    gap = max(max(abs(mx_all[-1][i] - mx_all[-1][i - 1]), abs(my_all[-1][i] - my_all[-1][i - 1])) for i in range(128))
+    assert gap <= 2 * BX + 1, f"track {t}: steps {gap} pixels apart"
 
 
 def rows(name, data):
@@ -91,7 +81,6 @@ def rows(name, data):
         out.append("        .byte " + ", ".join(str(v) for v in data[i:i + 16]))
 
 
-rows("mapSpr", [v for s in spr_all for v in s])
 rows("mapX", [v for s in mx_all for v in s])
 rows("mapY", [v for s in my_all for v in s])
 open(os.path.join(ROOT, "src", "gen", "maps.asm"), "w", newline="\n").write("\n".join(out) + "\n")

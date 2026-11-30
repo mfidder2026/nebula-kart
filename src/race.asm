@@ -3,29 +3,58 @@
 //  Kick Assembler 5.x
 //
 //  Screen layout (char rows):
-//    0-1   HUD text (hires, ROM font copied to $4800)
-//    2-8   space sky with stars          (multicolor)
-//    9-11  skyline: mountains/mesas/dunes (multicolor, scrolls in curves)
-//    12-24 road (multicolor; every char code IS its own 4-pixel pattern)
+//    0-3   skyline: mountains/mesas/dunes (multicolor, scrolls in curves)
+//    4-16  road (multicolor; every char code IS its own 4-pixel pattern)
+//    17-24 the panel: race data and the track map (VIC bank 3, panel.asm)
 //  Multicolor chars: %00=$d021 ground  %01=$d022 road  %10=$d023 rumble
 //                    %11=colour RAM (only used by the sky tiles)
 //
-//  Raster IRQ chain: frame (252) -> mode (66/67) -> colour list entries.
+//  Raster IRQ chain: frame (252) -> colour list entries -> panel (184).
 //  The colour list changes $d021/$d022/$d023 per raster line to draw the
 //  moving stripes. Game logic runs in the main loop (one tick per frame),
 //  the IRQ only displays: ready for lockstep networking later.
 // =====================================================================
 
 .const KZ       = 8000          // perspective constant: distance = KZ/(line+1)
-.const HORIZON  = 147           // raster line where road row 12 starts
+.const HORIZON  = 83            // raster line where road row 4 starts
 .const NLINES   = 104           // road raster lines (13 rows * 8)
 .const FOGL     = 40            // stripes start at this road line
 .const NROWS    = 13
 .const CAMOFS   = 79            // player craft sits this far ahead of the camera
-.const HALFW    = 44            // half the road at the kart (multicolour pixels)
+.const STRIPEL  = 28            // the first road line with stripes on the edges (3 lines tall there)
+.const HALFW    = 58            // half the road at the kart (multicolour pixels)
 .const CAMFREE  = 56            // the camera follows the kart only beyond this sideways distance
+// the panel below the road (panel.asm)
+.label PSCR    = $f000
+.label PANELSPR = $f400
+.label PANELCS  = $f800
+.const PROW     = 17
+.const PLINE    = 51+8*PROW     // the panel's first raster line (a badline)
+.const D018P    = [[[PSCR-$c000]/$400]<<4] | [[[PANELCS-$c000]/$800]<<1]
+.const MAPCOL   = 12            // the map: 28 x 7 cells = 112 x 56 multicolour pixels
+.const MAPROW   = 18
+.const MAPW     = 28
+.const MAPH     = 7
+.const CH_MAP0  = 64
+.const CH_LAST  = 252
+.const CH_BLOCK = 253
+.const CH_FILL  = 254
+.const ICONPTR  = [PANELSPR-$c000]/64
+.const PEMPTYPTR = ICONPTR+1
+.const MSGCOL   = MAPCOL+3      // the message line: row 17, 22 characters
+.label pIcX     = $cea0         // kart icons: x, y, colour (4 each), msb bits, enable bits
+.label pIcY     = $cea4
+.label pIcC     = $cea8
+.label pIcM     = $ceac
+.label pIcE     = $cead
+.label timeM    = $ceae         // minutes of the race time (alone on the track)
+.label pNext    = $ceaf         // next free map character
+.label mapXp    = $d0           // 2: this track's map points (mapX, mapY)
+.label mapYp    = $d2           // 2
+.label psrc     = $d4           // 2: a character's bytes (or colour RAM)
+
 .const FRAMELINE = 252          // raster line of the frame IRQ (after the road)
-.const D18DELAY = 4             // delay loop before a charset switch (tuned)
+.const LATEDLY  = 6             // delay loop: fine scroll entries write at the end of their line
 .const SWITCHL  = 71            // road line of the switch to the 3rd slope charset
 .const NFIX     = 8             // fixed colour-list entries
 .const FX_FAR   = 1             // their indexes that set a fine scroll
@@ -38,7 +67,11 @@
 .label SLOPECS2 = $7800
 
 .label ROADCS   = $4000
-.label HUDCS    = $4800
+.label HUDCS    = $4800         // (free: the panel has the font) the starter's sprites
+.label FIGSPR   = $4800         // the starter: an alien on a hover saucer (multicolour)
+.label RODSPR   = $4840         // its fishing rod and the line to the start light (hires)
+.const FIGPTR   = [FIGSPR-$4000]/64
+.const RODPTR   = [RODSPR-$4000]/64
 .label SCREEN0  = $5000
 .label SCREEN1  = $5400
 .label SPRITES  = $5800
@@ -150,7 +183,6 @@
 .label skyLo    = $2a
 .label skyHi    = $2b
 .label dst      = $2c           // 2
-.label prevBit  = $2e
 .label rowI     = $2f
 .label backAdd  = $30
 .label tLo      = $31
@@ -230,8 +262,6 @@
 .label cNear    = $80
 .label cMid     = $81
 .label cFar     = $82
-.label cStar    = $83
-.label starV    = $84           // 2: $d016 of the star rows per buffer
 .label z16      = $86
 .label jumpT    = $87           // ticks left in the air
 .label latLo    = $88           // drawSky: sideways shift of the sky layers
@@ -301,6 +331,8 @@
 .label kLap     = $ced0
 .label kSpL     = $ced4
 .label kSpH     = $ced8
+.label kTgL     = $ce80         // the computer's top speed per kart
+.label kTgH     = $ce84
 .label kHum     = $cedc         // 1: a person's kart (physics), 0: the computer's
 .label kIn      = $cee0         // input per kart for this tick (joy bits, active high)
 .label oCol     = $cee4         // colours of the three karts in the view
@@ -312,6 +344,17 @@
 .const MAPPTR   = [MAPSPR-$4000]/64
 .label LIGHTSPR = $7dc0         // start light / map dot (codes 184-191 of slope charset 2)
 .const LIGHTPTR = [LIGHTSPR-$4000]/64
+.label HOUSESPR = $6780         // the start light's housing (work RAM, copied in)
+.const HOUSEPTR = [HOUSESPR-$4000]/64
+.const LAMPX    = 13            // start light: the lamps' centre (hires sprite pixels)
+// the starter group (sprites 4-7, all expanded): the alien on its saucer, its
+// rod, and the start light hanging from the rod
+.const LIGHTX   = 124           // the light (sprites 6, 7): centre at x 150
+.const LIGHTY   = 62
+.const FIGX     = LIGHTX-60     // the alien (sprite 4): its hand at x 110, y 75
+.const FIGY     = 54
+.const RODX     = FIGX+44       // the rod and the line (sprite 5)
+.const RODY     = LIGHTY-14
 .label PBUF     = $7f00         // 4 of the player's sprites (kart.asm)
 .label OPPTURN2 = $6f40         // 3 more turned opponent sprites, after the slope charset 0 codes
 .const STEERACC = 40            // steering: velocity change per tick
@@ -338,11 +381,6 @@
 .const TIME0     = $30           // seconds at the start (BCD)
 .const GATETIME  = $10           // seconds a time gate adds (BCD)
 .const OVERT     = 150           // ticks of TIME UP
-.const CRESTS    = 20            // hill crests at track steps 20, 52, 84, 116
-.const CREST0    = CRESTS*64
-.const CRESTLV   = 30            // road line where the far road ends over a crest
-.const CRESTUP   = 1280          // the crest hides road from this distance on
-.const HOPT      = 18            // ticks of a hop over a crest
 .const SFX_BEEP  = 7
 .const SFX_GO    = 8
 .const SFX_BLIP  = 9
@@ -385,9 +423,9 @@ start:
         sta $01
         ldx #0
 !:      lda $d000,x
-        sta HUDCS,x
+        sta PANELCS,x
         lda $d100,x
-        sta HUDCS+$100,x
+        sta PANELCS+$100,x
         inx
         bne !-
         lda #$35                // RAM everywhere, I/O on, no ROMs
@@ -449,10 +487,7 @@ beginRace:
         sta $d018
 
         lda #$fc                // all sprites multicolour, but the kart's hires layer
-        ldx netMode             // (and alone: the map and the start light)
-        bne !+
-        lda #$3c
-!:      sta $d01c
+        sta $d01c
         sta evLine              // no sprite events yet
         sta evLine+8
         sta sprLine
@@ -471,6 +506,7 @@ beginRace:
         sta skyHi
         sta quitReq
         jsr initScreens
+        jsr panelInit
         jsr initSound
         jsr initRace
         // nothing drawn yet: every road row is drawn in full
@@ -619,8 +655,12 @@ body:
         sta $d020
         lda #0
         sta $d021
-        lda #$08
+        lda #$18
         sta $d016
+        lda $dd00               // back to bank 1 (the panel is in bank 3)
+        and #$fc
+        ora #2
+        sta $dd00
         lda swapPend            // a finished frame is shown on even frames only:
         beq noswap              // a steady 25 frames per second, each one complete
         lda frameCnt
@@ -632,43 +672,18 @@ body:
         lda #0
         sta swapPend
 noswap:
-        // every frame: the multiplexer changed sprites 4-7 during the last one
+        // every frame: the multiplexer and the panel changed the sprites
         jsr copySprites
         ldx front
-        lda d018Hud,x
+        lda d018Road,x
         sta $d018
         inc frameCnt
-        lda #<irqMode
-        sta $fffe
-        lda #>irqMode
-        sta $ffff
-        lda #66
-        sta $d012
-        lda zsa
-        ldx zsx
-        ldy zsy
-        rti
-}
-
-irqMode: {
-        sta zsa
-        stx zsx
-        sty zsy
-        asl $d019
-        ldx front
-        lda d018Road,x
-        ldy #67
-w:      cpy $d012
-        bne w
-        sta $d018
-        lda starV,x             // star rows: multicolour + their fine scroll
-        sta $d016
         lda listBaseTab,x
         sta listIdx
         tay
         lda Lline,y
         sec
-        sbc #1
+        sbc #2
         sta $d012
         lda #<irqList
         sta $fffe
@@ -696,9 +711,14 @@ next:
         lda sprLine
         cmp #$fb
         bcs doCol               // no sprite event left
-        adc #4                  // a reload takes ~2 lines: colours first if close
-        cmp zc
-        bcs doCol
+        cmp zc                  // the earlier one first, but a colour change
+        bcs doCol               // within 4 lines before a reload (it takes ~2
+        lda zc                  // lines, and a reload may wait 7)
+        sec
+        sbc $d012
+        bcc doCol
+        cmp #5
+        bcc doCol
         jmp doSpr
 doCol:
         lda zc
@@ -706,36 +726,83 @@ doCol:
         bne !+
         jmp toFrame
 !:      lda L18,y
-        cmp #1
-        bne !+
+        lsr
+        bcc !+
         jmp late
 !:      ldx L21,y
-        lda L23,y
-        sta z23
         lda L22,y
+        sta z23                 // (here: $d022)
+        lda L23,y
         pha
         lda Lline,y
         tay
+        dey                     // Y = the line before
         pla
-w:      cpy $d012               // wait until the target line starts
-        beq go
-        bcs w
-go:     stx $d021
-        sta $d022
+        // the IRQ came two lines early: wait for the target line in a 7-cycle
+        // loop, so the writes land at known cycles (r = 0-6, when the loop
+        // saw the new line): $d023 at r+6 (before the CPU stops on a
+        // badline: a stripe may start there), $d022 at r+13 (left border, no
+        // grey dot on an edge line), $d021 at r+21, and a charset switch at
+        // r+56, at the end of this line (after its last character fetch,
+        // before the next line: the badline of a new char row)
+w:      cpy $d012               // until the target line (or later: never a
+        bcs w                   // frame-long wait when a line was missed)
+go:     sta $d023
         lda z23
-        sta $d023
-        // charset switch: written at the end of this line, after the last
-        // character fetch and before the badline of the next char row
-        ldy listIdx
+        sta $d022
+#if IRQCHKC
+        lda $d012
+        sta chkLn
+#endif
+        cpy #HORIZON-1          // the ground never changes below the horizon:
+        bcs s1                  // no write, no grey dot in the grass
+        stx $d021
+        bcc s2                  // (always)
+s1:     nop                     // the same 11 cycles either way
+        nop
+        nop
+s2:     ldy listIdx
         lda L18,y
+        beq nsw
+        ldx #3                  // 19 cycles
+d1:     dex
+        bne d1
+#if IRQCHKS
+        bit $d012               // (3 cycles less: the check reads the line instead)
+        ldy $d012
+        sty chkLn
+d18w:   sta $d018
+#else
+        bit z23
+d18w:   sta $d018
+#endif
+        .assert "the timed IRQ code stays in one page (branches)", >w, >d18w
+#if IRQCHKS
+        ldy listIdx             // (test: the switch was written on its line)
+        lda Lline,y
+        cmp chkLn
+        beq nsw
+        inc chkSw
+        lda chkLn
+        sta chkSwL
+#endif
+nsw:
+#if IRQCHKC
+        ldy listIdx             // (test: the colours were written on their line)
+        lda Lline,y
+        cmp chkLn
         beq !+
-        ldx #D18DELAY
-w2:     dex
-        bne w2
-        sta $d018
-!:      inc listIdx
+        inc chkCol
+        sta chkColL
+        lda chkLn
+        sta chkColL+3
+!:
+#endif
+        inc listIdx
         jmp sched
 late:   // end of this line: fine scroll and colours for the next char row
+        lda L18,y
+        sta zc
         lda L16,y
         sta z16
         ldx L21,y
@@ -749,13 +816,30 @@ late:   // end of this line: fine scroll and colours for the next char row
 lw:     cpy $d012
         beq lg
         bcs lw
-lg:     ldy z16                 // background first: it shows on the next line
+lg:     ldy #LATEDLY            // towards the end of the line
+!:      dey
+        bne !-
+        ldy z16                 // background first: it shows on the next line
         stx $d021
         sty $d016
         sta $d022
         lda z23
         sta $d023
-        inc listIdx
+        lda zc                  // and a charset switch for the next line
+        cmp #1                  // (written by cycle 8 of that line: a badline)
+        beq lnext
+lsw:    sta $d018
+        // the road's first char row: its first two lines in the ground's
+        // colours (the edge lines meet there), the road from the third
+        ldx #HORIZON+2
+lwr:    cpx $d012
+        beq lrd
+        bcs lwr
+lrd:    lda fix22+6
+        sta $d022
+        lda fix23+6
+        sta $d023
+lnext:  inc listIdx
         jmp sched
 doSpr:
         // reload one slot (2 sprites) for the next object pair down
@@ -779,6 +863,10 @@ doSpr:
         ora uExp,y
         sta $d017
         sta $d01d
+        lda uKeep,y             // multicolour (sprite 6 is hires in the start light)
+        eor #$ff
+        ora $d01c
+        sta $d01c
         txa
         lsr
         tax                     // 0 or 2
@@ -804,12 +892,15 @@ doSpr:
         lda evLine,y
         sta sprLine
 sched:
-        // trigger one line before the earliest of the two
+        // trigger two lines before a colour entry, one before a sprite reload
         ldy listIdx
         lda Lline,y
         bne !+
         lda #$ff
-!:      cmp sprLine
+        bne sc1
+!:      sec
+        sbc #1
+sc1:    cmp sprLine
         bcc !+
         lda sprLine
 !:      cmp #$ff
@@ -827,16 +918,16 @@ sched:
 !:      lda ztrig
         sta $d012
         jmp out
-toFrame:
+toFrame:                        // (the list is done: the panel next)
         lda $d012
-        cmp #FRAMELINE-1
+        cmp #PLINE-4
         bcc !+
-        jmp irqFrame.body       // already late: do the frame work now
-!:      lda #FRAMELINE
+        jmp irqPanel.body       // already late: split now
+!:      lda #PLINE-3
         sta $d012
-        lda #<irqFrame
+        lda #<irqPanel
         sta $fffe
-        lda #>irqFrame
+        lda #>irqPanel
         sta $ffff
 out:    lda zsa
         ldx zsx
@@ -870,6 +961,8 @@ copySprites: {
         lda shadow+18,x
         sta $d017
         sta $d01d
+        lda shadow+19,x         // multicolour: sprite 6 is hires in the start light
+        sta $d01c
         .for (var i=0; i<8; i++) {
             lda shadow+20+i,x
             sta $d027+i
@@ -886,40 +979,22 @@ copySprites: {
 //  Init
 // =====================================================================
 initScreens: {
-        // HUD rows 0-1 and star rows 2-8 on both screens
-        ldx #0
-!:      lda hudText,x
-        sta SCREEN0,x
-        sta SCREEN1,x
-        lda hudColor,x
-        sta $d800,x
-        inx
-        cpx #80
-        bne !-
-        ldx #0
-!:      lda #9                  // multicolour, %11 = white stars
-        sta $d800+80,x
-        inx
-        bne !-
-        // and the last 24 of 280
-        ldx #0
+        // skyline row 0: %11 = white; rows 1-3: %11 = the dunes (colour by track)
+        ldx #39
 !:      lda #9
-        sta $d800+80+256,x
-        inx
-        cpx #24
-        bne !-
-        // skyline rows 9-11: %11 = the dunes (colour by track)
-        ldx #0
+        sta $d800,x
+        dex
+        bpl !-
+        ldx #119
 !:      lda duneCol
-        sta $d800+9*40,x
-        inx
-        cpx #120
-        bne !-
-        // road rows 12-24
+        sta $d800+40,x
+        dex
+        bpl !-
+        // road rows 4-16
         ldx #0
         lda #9
-!:      sta $d800+12*40,x
-        sta $d800+12*40+256,x
+!:      sta $d800+4*40,x
+        sta $d800+4*40+264,x
         inx
         bne !-
         rts
@@ -944,21 +1019,23 @@ initRace: {
         ldx #3
 !:      lda #0
         sta kZf,x
-        sta kZh,x
         sta kLap,x
-        lda gridCam,x
-        clc
-        adc #CAMOFS
+        lda gridL,x
         sta kZl,x
+        lda gridH,x
+        sta kZh,x
         lda gridX,x
         sta kX,x
-        ldy trackNo
+        ldy trackNo             // the computer's top speed; it starts from 0
         lda trkFast,y
         clc
         adc aiSpL,x
-        sta kSpL,x
+        sta kTgL,x
         lda aiSpH,x
         adc #0
+        sta kTgH,x
+        lda #0
+        sta kSpL,x
         sta kSpH,x
         dex
         bpl !-
@@ -993,8 +1070,13 @@ initKart: {
         ldx kIdx
         lda bitT,x
         sta kBit
-        lda gridCam,x
+        lda gridL,x             // the camera: CAMOFS behind the kart
+        sec
+        sbc #CAMOFS
         sta zLo
+        lda gridH,x
+        sbc #0
+        sta zHi
         lda gridX,x
         sta pxHi
         lda gameMode
@@ -1020,7 +1102,6 @@ initKart: {
         sta timeF
         lda #0
         sta zFr
-        sta zHi
         sta lap
         sta skyLo               // (every kart: the sky is in its state)
         sta skyHi
@@ -1037,7 +1118,8 @@ initKart: {
         adc zLo
         sta zLo
         lda #>SHOT_Z
-        adc #0
+        adc zHi
+        and #$1f
         sta zHi
 #endif
         rts
@@ -1231,15 +1313,17 @@ tRun:   lda rs                  // the clock only runs while racing
         sta timeF
         lda netMode             // alone on the track: the clock counts up, no time limit
         bne tDown
-        lda timeS
-        cmp #$99
-        beq tOk
         php
         sei
         sed
+        lda timeS
         clc
         adc #1
-        sta timeS
+        cmp #$60                // minutes and seconds
+        bcc !+
+        inc timeM
+        lda #0
+!:      sta timeS
         cld
         plp
         jmp tOk
@@ -1559,43 +1643,9 @@ noLap:
         jmp cDone
 cDec:   dec curve
 cDone:
-        // --- over a hill crest at speed: a short hop
-        lda zLo
-        clc
-        adc #CAMOFS
-        sta tLo
-        lda zHi
-        adc #0
-        sta tHi
-        lda tLo
-        asl
-        rol tHi
-        asl
-        rol tHi
-        lda tHi
-        and #31
-        cmp lastStep
-        beq hopDone
-        sta lastStep
-        cmp #CRESTS
-        bne hopDone
-        lda spdHi
-        cmp #4
-        bcc hopDone
-        lda jumpT
-        ora hopT
-        bne hopDone
-        lda #HOPT
-        sta hopT
-hopDone:
-        // --- opponents (only in a network game for now: alone, the karts are far away)
+        // --- opponents
         ldx #2
-oLoop:  lda netMode
-        bne !+
-        lda #$1f
-        sta oDh,x
-        jmp noHit
-!:      // D = (oz - camz) & $1fff
+oLoop:  // D = (oz - camz) & $1fff
         lda oZl,x
         sec
         sbc zLo
@@ -1653,13 +1703,23 @@ noHit:  dex
 
 // the computer's karts drive on at their own speed
 aiMove: {
-        lda netMode             // alone: no computer karts for now
-        bne !+
-        rts
-!:      ldx #3
+        ldx #3
 am:     lda kHum,x
         bne an
-        lda kZf,x
+        lda kSpH,x              // speeding up as the player does, to its top speed
+        cmp kTgH,x
+        bcc acc
+        bne run
+        lda kSpL,x
+        cmp kTgL,x
+        bcs run
+acc:    lda kSpL,x
+        clc
+        adc #$06
+        sta kSpL,x
+        bcc run
+        inc kSpH,x
+run:    lda kZf,x
         clc
         adc kSpL,x
         sta kZf,x
@@ -1675,7 +1735,7 @@ am:     lda kHum,x
         sta kZh,x
         inc kLap,x
         lda kLap,x              // the computer's kart finishes after three laps
-        cmp #3
+        cmp #4                  // (the first time over the line starts lap 1)
         bne an
         jsr markFin
 an:     dex
@@ -1819,11 +1879,6 @@ initSeats: {
 // opponents' distance from the camera (also before the start)
 oppDist: {
         ldx #2
-!:      lda netMode             // alone: the computer's karts are far away
-        bne !+
-        lda #$1f
-        sta oDh,x
-        bne od
 !:      lda oZl,x
         sec
         sbc zLo
@@ -1832,8 +1887,8 @@ oppDist: {
         sbc zHi
         and #$1f
         sta oDh,x
-od:     dex
-        bpl !--
+        dex
+        bpl !-
         rts
 }
 
@@ -2424,27 +2479,7 @@ cNeg:   clc
         bcc cSet
         lda #0
 cSet:   sta camX
-        // hill crest: rel = (CREST0 - z) & $7ff, cut line from a table
-        lda #<CREST0
-        sec
-        sbc zLo
-        sta tLo
-        lda #>CREST0
-        sbc zHi
-        and #7
-        asl
-        asl
-        asl
-        asl
-        sta tHi
-        lda tLo
-        lsr
-        lsr
-        lsr
-        lsr
-        ora tHi
-        tax
-        lda cutTab,x
+        lda #0                  // kart tracks are flat: no hill crest hides the road
         sta cutL
         lda frameCnt
         lsr
@@ -2471,6 +2506,7 @@ cSet:   sta camX
         ldx #3
         jsr profMark
 #endif
+        jsr panelIcons          // the karts on the map, every frame
         inc hudCnt              // HUD: 2 renders (both buffers) out of 8
         lda hudCnt
         and #6
@@ -2511,143 +2547,35 @@ fe:     lda fixLine,y
         beq !+
         ora scrBits
 !:      sta L18,x
-        // over a crest the far road takes the colour of the far ground
-        cpy #FX_ROAD
-        bne fx6
-        lda cutL
-        beq fnx
-        jsr hideCols
-        jmp fnx
-fx6:    cpy #FX_ROAD+1
-        bne fnx
-        lda cutL
-        cmp #8
-        bcc fnx
-        jsr hideCols
-        inx                     // and the road shows again from the crest line
-        ldy cutL
-        lda lineRas,y
-        sta Lline,x
-        lda #0
-        sta L18,x
-        lda fix21+FX_ROAD+1
-        sta L21,x
-        lda fix22+FX_ROAD+1
-        sta L22,x
-        lda fix23+FX_ROAD+1
-        sta L23,x
-        ldy #FX_ROAD+1
 fnx:    inx
         iny
         cpy #NFIX
         bne fe
-        // stripes: bit 4 of D(l)+z flips at the first line where D(l) drops
-        // to u = 16k-1-z, so each stripe edge is one table lookup
         lda #0
-        sta tmp                 // charset switch entry not added yet
-        ldy #FOGL
-        jsr lineEntry
-        lda #[round(KZ/[FOGL+1]) & $ff]
-        clc
-        adc zLo
-        and #31
-        sta tmp2
-        lda #[round(KZ/[FOGL+1]) - 1]
-        sec
-        sbc tmp2
-sLoop:  cmp #[round(KZ/NLINES)]
-        bcc sEnd
-        sta zx0
-        tay
-        lda firstLine,y
-        tay
-        jsr lineEntry
-        lda zx0
-        sec
-        sbc #32
-        jmp sLoop
-sEnd:   lda tmp
-        bne !+
-        ldy #SWITCHL
-        jsr swEntry
-!:      lda #0
         sta Lline,x
+        stx gt
+        jsr stripes             // the red and white stripes on the edges (road.asm)
+        ldx gt
         jmp startLine           // (road.asm)
 }
 
-hideCols: {
-        lda farCol
-        sta L21,x
-        sta L22,x
-        sta L23,x
-        rts
-}
-
-// stripe entry for road line Y (adds the charset switch entry first when due)
-lineEntry: {
-        lda tmp
-        bne add
-        cpy #SWITCHL
-        bcc add
-        beq swEntry
-        sty zx1
-        ldy #SWITCHL
-        jsr swEntry
-        ldy zx1
-add:    lda dLine,y
-        clc
-        adc zLo
-        and #$20
-        pha
-        lda lineRas,y
-        tay
-        pla
-        jmp addEntry
-}
-// entry at road line Y that also switches to the 3rd slope charset
-swEntry: {
-        inc tmp
-        jsr lineEntry.add
-        lda #[[SLOPECS2-$4000]/$800]<<1
-        ora scrBits
-        sta L18-1,x
-        rts
-}
-
-// A = stripe bit, Y = raster line, X = list index (advanced)
-addEntry: {
-        sta prevBit
-        tya
-        sta Lline,x
-        lda #0
-        sta L18,x
-        lda prevBit
-        beq c0
-        lda stCol+0
-        sta L21,x
-        lda stCol+1
-        sta L22,x
-        lda stCol+2
-        sta L23,x
-        inx
-        rts
-c0:     lda stCol+3
-        sta L21,x
-        lda stCol+4
-        sta L22,x
-        lda stCol+5
-        sta L23,x
-        inx
-        rts
-}
-
 #import "road.asm"
+#import "panel.asm"
 
 // One slanted edge. In: aLo/aHi (top position), dd (change over the row),
 // Y = row*2+side. Draws its cells, out: ncs/nce = [first, end) clamped 0..40
 .macro slopeEdge() {
         lda dd                  // clamp d into the range this row was built for
         eor #$80
+#if DSTAT
+        cmp dsMin,y             // (test: the range each row really needs)
+        bcs !+
+        sta dsMin,y
+!:      cmp dsMax,y
+        bcc !+
+        sta dsMax,y
+!:
+#endif
         cmp dLoB,y
         bcs !+
         lda dLoB,y
@@ -2856,12 +2784,8 @@ drawSky: {
         lda tHi
         and #63
         sta cNear
-        lda #0                  // the stars stand still (drawn once per buffer)
-        sta cStar
         lda #$18
         sta L16+FX_ROAD,y
-        lda #$18
-        sta starV,x
         // coarse: copy a layer only when its char position changed
         txa
         asl
@@ -2885,12 +2809,6 @@ drawSky: {
         sta layLast+2,y
         tax
         jsr copyFar
-!:      lda cStar
-        cmp layLast+3,y
-        beq !+
-        sta layLast+3,y
-        tax
-        jsr copyStars
 !:      rts
 
 fineV:  lda tLo                 // $d016 = multicolour, 40 columns, 7 - (p & 7)
@@ -2909,271 +2827,36 @@ copyNear: {
         lda back
         beq !+
         jmp s1
-!:      copyRow(SCREEN0+11*40, skyMap+3*128)
+!:      copyRow(SCREEN0+3*40, skyMap+3*128)
         rts
-s1:     copyRow(SCREEN1+11*40, skyMap+3*128)
+s1:     copyRow(SCREEN1+3*40, skyMap+3*128)
         rts
 }
 copyMid: {
         lda back
         beq !+
         jmp s1
-!:      copyRow(SCREEN0+10*40, skyMap+2*128)
+!:      copyRow(SCREEN0+2*40, skyMap+2*128)
         rts
-s1:     copyRow(SCREEN1+10*40, skyMap+2*128)
+s1:     copyRow(SCREEN1+2*40, skyMap+2*128)
         rts
 }
 copyFar: {
         lda back
         beq !+
         jmp s1
-!:      copyRow(SCREEN0+8*40, skyMap)
-        copyRow(SCREEN0+9*40, skyMap+128)
+!:      copyRow(SCREEN0+0*40, skyMap)
+        copyRow(SCREEN0+1*40, skyMap+128)
         rts
-s1:     copyRow(SCREEN1+8*40, skyMap)
-        copyRow(SCREEN1+9*40, skyMap+128)
-        rts
-}
-copyStars: {
-        sty tmp2
-        stx tmp
-        lda #<[SCREEN0+2*40]
-        sta dst
-        lda #>[SCREEN0+2*40]
-        clc
-        adc backAdd
-        sta dst+1
-        ldy #0
-cl:     tya
-        clc
-        adc tmp
-        tax
-        .for (var r=0; r<6; r++) {
-            lda starMap+r*128,x
-            .if (r > 0) {
-                pha
-                tya
-                clc
-                adc #40
-                tay
-                pla
-            }
-            sta (dst),y
-        }
-        tya
-        sec
-        sbc #199
-        tay
-        cpy #40
-        bne cl
-        ldy tmp2
+s1:     copyRow(SCREEN1+0*40, skyMap)
+        copyRow(SCREEN1+1*40, skyMap+128)
         rts
 }
-
 .macro copyRow(screen, map) {
         .for (var c=0; c<40; c++) {
             lda map+c,x
             sta screen+c
         }
-}
-
-drawHud: {
-        lda #<SCREEN0
-        sta dst
-        lda #>SCREEN0
-        clc
-        adc backAdd
-        sta dst+1
-        // lap
-        lda lap
-        cmp #3
-        bcc !+
-        lda #2
-!:      clc
-        adc #$31
-        ldy #5
-        sta (dst),y
-        // position = 1 + racers ahead
-        lda #$31
-        sta numV
-        // player progress = lap<<13 + z + CAMOFS
-        lda lap
-        asl
-        asl
-        asl
-        asl
-        asl
-        ora zHi
-        sta tHi
-        lda zLo
-        clc
-        adc #CAMOFS
-        sta tLo
-        bcc !+
-        inc tHi
-!:      ldx #2
-pl:     lda oLap,x
-        asl
-        asl
-        asl
-        asl
-        asl
-        ora oZh,x
-        cmp tHi
-        bcc behind
-        bne ahead
-        lda oZl,x
-        cmp tLo
-        bcc behind
-ahead:  inc numV
-behind: dex
-        bpl pl
-        lda numV
-        ldy #13
-        sta (dst),y
-        // speed = spdHi*32 + spdLo/8
-        lda spdLo
-        lsr
-        lsr
-        lsr
-        sta tmp
-        lda spdHi
-        asl
-        asl
-        asl
-        asl
-        asl
-        ora tmp
-        ldx #0
-h:      cmp #100
-        bcc hd
-        sbc #100
-        inx
-        jmp h
-hd:     sta tmp
-        txa
-        ora #$30
-        ldy #23
-        sta (dst),y
-        lda tmp
-        ldx #0
-t:      cmp #10
-        bcc td
-        sbc #10
-        inx
-        jmp t
-td:     ora #$30
-        ldy #25
-        sta (dst),y
-        txa
-        ora #$30
-        dey
-        sta (dst),y
-#if DEBUG
-        // row 1, cols 34-39: D of opponent 0 and its z hi (hex)
-        lda oDh
-        ldy #40+34
-        jsr putHex
-        lda oDl
-        ldy #40+36
-        jsr putHex
-        lda zHi
-        ldy #40+38
-        jsr putHex
-#endif
-        // score (row 1, cols 30-33) and the energy cells still to take
-        lda score+1
-        lsr
-        lsr
-        lsr
-        lsr
-        ora #$30
-        ldy #40+30
-        sta (dst),y
-        lda score+1
-        and #15
-        ora #$30
-        iny
-        sta (dst),y
-        lda score
-        lsr
-        lsr
-        lsr
-        lsr
-        ora #$30
-        iny
-        sta (dst),y
-        lda score
-        and #15
-        ora #$30
-        iny
-        sta (dst),y
-        ldx #0
-        ldy #40+36
-!:      lda #$2a                // "*" still to take, "-" taken
-        cpx cellNext
-        bcs hs
-        lda #$2d
-hs:     sta (dst),y
-        iny
-        inx
-        cpx #3
-        bne !-
-        // AUTO / JOY
-        ldx manual
-        lda modeTxtIdx,x
-        tax
-        ldy #35
-!:      lda modeTxt,x
-        sta (dst),y
-        inx
-        iny
-        cpy #39
-        bne !-
-        // time left: green after a gate, red below 10 s, UP at the end
-        lda overT
-        beq !+
-        lda #$15                // "U"
-        ldy #32
-        sta (dst),y
-        lda #$10                // "P"
-        iny
-        sta (dst),y
-        lda frameCnt
-        and #8
-        beq tRed
-        lda #1
-        jmp tCol
-!:      lda timeS
-        lsr
-        lsr
-        lsr
-        lsr
-        ora #$30
-        ldy #32
-        sta (dst),y
-        lda timeS
-        and #15
-        ora #$30
-        iny
-        sta (dst),y
-        lda gateFl
-        beq !+
-        lda #13
-        jmp tCol
-!:      lda timeS
-        cmp #$10
-        bcs tWhite
-tRed:   lda #2
-        jmp tCol
-tWhite: lda #1
-tCol:   sta $d800+27
-        sta $d800+28
-        sta $d800+29
-        sta $d800+30
-        sta $d800+32
-        sta $d800+33
-        rts
 }
 
 // the player's pose follows the sideways velocity: hard left, left,
@@ -3300,17 +2983,10 @@ drawSprites: {
         asl
         ora msb
         sta msb
-        lda frameCnt            // a slow hover bob; up in a jump or a hop
-        lsr
-        lsr
-        lsr
-        and #1
-        eor #KARTY
+        lda #KARTY              // on the ground; up in a jump (network game: pads)
         sec
         ldy jumpT
         sbc jumpH,y
-        ldy hopT
-        sbc hopH,y
         sta shadow+1,x
         sta shadow+3,x
         sta shadow+5,x
@@ -3360,8 +3036,8 @@ drawSprites: {
         jsr oppLines
         lda #0
         sta oppNext
+        jsr mapSprites          // the start light first: it keeps slot 1 at the top
         jsr drawObjects
-        jsr mapSprites
         ldx shBase
         lda msb
         sta shadow+16,x
@@ -3369,6 +3045,11 @@ drawSprites: {
         sta shadow+17,x
         lda expo
         sta shadow+18,x
+        lda #$fc                // multicolour: all but the kart's hires layer,
+        ldy lightOn             // and the rod and the lit lamps of the starter
+        beq !+
+        lda #$9c
+!:      sta shadow+19,x
         rts
 }
 
@@ -3523,12 +3204,28 @@ near:   inc oppNext
         bcc !+
         lda #$ff
 !:      cmp sTop0
-        beq f0
-        bcc f0
-        cmp sTop1
-        beq f1
-        bcc f1
+        beq f0s
+        bcc f0s
+f1t:    cmp sTop1
+        beq f1s
+        bcc f1s
 skip:   jmp again
+f0s:    pha                     // slot 0 only below the starter (in the start)
+        lda lightOn
+        beq f0p
+        lda oTop
+        cmp #FIGY+42+MUXGAP
+        bcs f0p
+        pla
+        jmp f1t
+f0p:    pla
+        jmp f0
+f1s:    lda lightOn             // slot 1 only below the start light
+        beq f1
+        lda oTop
+        cmp #LIGHTY+42+MUXGAP
+        bcc skip
+        bcs f1
 f0:     lda oTop
         sta sTop0
         lda #0
@@ -3969,6 +3666,13 @@ nextStep:
 emit:   lda #$ff
         sta sTop0               // now: bottom of the last use per slot
         sta sTop1
+        lda lightOn             // the starter and the light: the first uses
+        beq !+
+        lda #FIGY+42
+        sta sTop0
+        lda #LIGHTY+42
+        sta sTop1
+!:
         ldx nUse
         bne em
         jmp merge
@@ -4165,11 +3869,13 @@ bitTab:      .byte 1, 2, 4, 8, 16, 32, 64, 128
 // 1 in fix18 = a "late" entry: $d016 and the colours at the end of the line,
 // for the next char row (parallax strips and the road)
 // (the mountains' scroll is set in star row 7, which has no stars)
-fixLine:     .byte 92, 108, 124, 130, 138, HORIZON-2, HORIZON-1, HORIZON+31
+fixLine:     .byte 28, 44, 60, 66, 74, HORIZON-1, HORIZON+31, HORIZON+SWITCHL
 fix21:       .byte 6, 4, 10, 11, 9, 8, 8, 8
 fix22:       .byte 11, 11, 11, 11, 11, 12, 12, 12
 fix23:       .byte 9, 9, 9, 8, 8, 10, 10, 10
-fix18:       .byte 0, 1, 0, 1, 1, 1, [[SLOPECS0-$4000]/$800]<<1, [[SLOPECS1-$4000]/$800]<<1
+// $d018 per entry: 0 = keep, bit 0 = an entry at the end of its line (also with
+// a charset switch: the road's first char row)
+fix18:       .byte 0, 1, 0, 1, 1, [[[SLOPECS0-$4000]/$800]<<1] | 1, [[SLOPECS1-$4000]/$800]<<1, [[SLOPECS2-$4000]/$800]<<1
 
 // autopilot: the speed (spdHi) not to exceed for a curve of this size
 vLim:        .fill 17, i < 10 ? 7 : [i < 14 ? 4 : 3]
@@ -4179,9 +3885,13 @@ rowLo:       .fill 25, <[SCREEN0+i*40]
 rowHi:       .fill 25, >[SCREEN0+i*40]
 
 // opponents: ZEK-9, VARA, GLORB
-// per kart: grid (camera z, x), the computer's speed, colour, cell bit
-gridCam:     .byte 0, 60, 120, 170
-gridX:       .byte 0, [-30 & $ff], 26, [-6 & $ff]
+// per kart: grid (place on the lap, x), the computer's speed, colour, cell bit.
+// The grid is behind the start/finish line, in two columns: the first time
+// over the line starts lap 1, the fourth is the finish.
+.const GRIDBACK = List().add(190, 190, 130, 130).lock()   // two rows of two
+gridL:       .fill 4, <[$2000-GRIDBACK.get(i)]
+gridH:       .fill 4, >[$2000-GRIDBACK.get(i)]
+gridX:       .byte 28, [-28 & $ff], 28, [-28 & $ff]
 aiSpL:       .byte $20, $30, $60, $90
 aiSpH:       .byte 4, 4, 4, 4
 kColT:       .byte 14, 13, 4, 3
@@ -4217,15 +3927,9 @@ rockAvoid:   .byte 4, [-36 & $ff], [-4 & $ff]
 pBaseLo:     .fill NROWS, <[pShift+i*128]
 pBaseHi:     .fill NROWS, >[pShift+i*128]
 zlo:         .fill NLINES, round(KZ/[i+1]) & $ff
-dLine:       .fill NLINES, round(KZ/[i+1]) & $ff
 .function lineR(l) { .if (((HORIZON+l) & 7) == 3) .return HORIZON+l+1
     .return HORIZON+l }
 lineRas:     .fill NLINES, lineR(i)
-.function firstL(v) {
-    .for (var l=FOGL; l<NLINES; l++) .if ((round(KZ/[l+1]) & $ff) <= v) .return l
-    .return NLINES-1
-}
-firstLine:   .fill 256, firstL(i)
 
 // distance (D/2) -> road line, $ff = not visible
 lineFromD:
@@ -4302,23 +4006,6 @@ objPtrB:     .fill 7, OBJPTR + max(0, i-1)*4
              .fill 3, CELLPTR
              .byte RAMPPTR, ROCKPTR, GATEPTR
 jumpH:       .fill JUMPT+1, round(4*22*i*[JUMPT-i]/[JUMPT*JUMPT])
-hopH:        .fill HOPT+1, round(4*8*i*[HOPT-i]/[HOPT*HOPT])
-// crest cut line per 16 units of rel = (crest - camera z) & $7ff:
-// coming up, the crest line itself (KZ/d - 1) down to CRESTLV;
-// after the top, back up to the horizon over the 2048-CRESTUP units downhill
-.function cutAt(i) {
-    .var rel = i*16 + 8
-    .var c = 0
-    .if (rel < CRESTUP) {
-        .eval c = min(CRESTLV, round(KZ/rel) - 1)
-    } else {
-        .eval c = round(CRESTLV * [1 - [2048-rel]/[2048-CRESTUP]])
-    }
-    .if (c < 3) .return 0
-    .if (c <= 10) .return 7
-    .return c
-}
-cutTab:      .fill 128, cutAt(i)
 .const LANEX = 32
 cellPs2:     .fill NLINES, 2*round(LANEX*rowScale(floor(i/8)))
 objB:        .fill NLINES, min(13, floor([i+4]/8))         // nearest row boundary
@@ -4388,6 +4075,14 @@ objT:        .fill 128, 0
 .assert "the code ends below the determinism test", * <= $3f80, true
 #endif
 *=$c000 "Big tables"
+// the stripes on the edges: half the distance per road line, and per value
+// the first road line (from STRIPEL on) that is nearer
+hD2:         .fill NLINES, round(KZ/[i+1]/2)
+.function firstBelow(v) {
+    .for (var l=STRIPEL; l<NLINES; l++) .if (round(KZ/[l+1]/2) < v) .return l
+    .return $ff
+}
+firstBelow2: .fill 256, firstBelow(i)
 // road.asm: 4.5 k and 8 k for a road curve k = -32..32 (index k + 32)
 k45L:        .fill 65, <floor(4.5*[i-32])
 k45H:        .fill 65, >floor(4.5*[i-32])
@@ -4531,7 +4226,6 @@ pShift:
 }
 
 skyMap:      .fill 512, SKYMAP.get(i)
-starMap:     .fill 768, STARMAP.get(i)
 
 *=ROADCS "Road charset"
              .fill 2048, CSDATA.get(i)
@@ -4756,6 +4450,60 @@ starMap:     .fill 768, STARMAP.get(i)
     "...abbbba...",
     "..aaaaaaaa..").lock()
 
+// the starter (an alien of our own on a hover saucer) and its rod
+.var figArt = List().add(
+    "..y......y..",
+    "..k......k..",
+    "...k....k...",
+    "....gggg....",
+    "..gggggggg..",
+    ".gggyyyyggg.",
+    ".ggyykkyygg.",
+    ".ggyykkyygg.",
+    ".gggyyyyggg.",
+    "..ggkkkkgg..",
+    "...gggggg..g",
+    "..gggggggggg",
+    "..gggggggg..",
+    "kkkkkkkkkkkk",
+    "kykkykkykkyk",
+    "kkkkkkkkkkkk",
+    ".kkkkkkkkkk.",
+    "...kkkkkk...",
+    "....y..y....",
+    "............",
+    "............").lock()
+.function figByte(y, b) {
+    .var v = 0
+    .for (var m=0; m<4; m++) {
+        .var c = figArt.get(y).charAt(b*4+m)
+        .eval v = v*4 + [c=='k' ? 1 : [c=='g' ? 2 : [c=='y' ? 3 : 0]]]
+    }
+    .return v
+}
+// the rod: from the hand to a tip above the light's centre, then the line
+.var rodBits = List()
+.for (var i=0; i<21*24; i++) .eval rodBits.add(0)
+.function rodSet(x, y) { .if (x>=0 && x<24 && y>=0 && y<21) .eval rodBits.set(y*24+x, 1)
+    .return 0 }
+.const RHX = round([FIGX+46-RODX]/2)
+.const RHY = round([FIGY+21-RODY]/2)
+.const RTX = round([LIGHTX+26-RODX]/2)
+.const RTY = 2
+.for (var k=0; k<=40; k++) .eval rodSet(round(RHX + [RTX-RHX]*k/40), round(RHY + [RTY-RHY]*k/40))
+.for (var y=RTY; y<round([LIGHTY-RODY]/2); y++) .eval rodSet(RTX, y)
+.function rodByte(y, b) {
+    .var v = 0
+    .for (var x=0; x<8; x++) .eval v = v*2 + rodBits.get(y*24+b*8+x)
+    .return v
+}
+*=FIGSPR "Starter sprites"
+        .fill 63, figByte(floor(i/3), mod(i,3))
+        .byte 0
+        .fill 63, rodByte(floor(i/3), mod(i,3))
+        .byte 0
+    emitPlayer(6)                   // (at $4880: room in slope charset 1)
+
 *=OBJSPR "Object sprites"
 .var oArt = List().add(oSpire, oMast, oCrystal, oSignL, oSignR, oTree).lock()
 .for (var t=0; t<6; t++) {
@@ -4868,10 +4616,10 @@ emitSprite(oShadow, 1.0)
 //  An edge is grass (%00) | a white line (%10: $d023, one colour per track) | asphalt (%01)
 // =====================================================================
 .function bScale(b) { .return [8*b+1]/NLINES }          // scale at row boundary b
-.function rowW(r) { .return r<9 ? 1 : 2 }               // white edge line width per row
+.function rowW(r) { .return r<9 ? 1 : 2 }               // edge line width per row
 // edge change per row the tables are built for (left side; right = mirrored)
-.var dLoL = List().add(-13,-14,-15,-15,-17,-17,-15,-15,-13,-12,-12,-10,-8).lock()
-.var dHiL = List().add(  6,  8,  9,  9, 11,  9,  9,  7,  7,  6,  4,  4, 3).lock()
+.var dLoL = List().add(-17,-17,-17,-15,-17,-15,-15,-14,-13,-13,-14,-12,-10).lock()
+.var dHiL = List().add(  9,  8,  7,  7,  7,  7,  6,  5,  5,  4,  5,  5, 4).lock()
 .function sideLo(r, s) { .return s==0 ? dLoL.get(r) : -dHiL.get(r) }
 .function sideHi(r, s) { .return s==0 ? dHiL.get(r) : -dLoL.get(r) }
 .for (var r=0; r<13; r++) .if (dHiL.get(r)-dLoL.get(r)+1 > 32) .error "slope range too wide for row " + r
@@ -4903,15 +4651,20 @@ emitSprite(oShadow, 1.0)
                 .var w = rowW(r)
                 .for (var d=sideLo(r,s); d<=sideHi(r,s); d++) {
                     .for (var f=0; f<4; f++) {
-                        // edge position per 2-line step k, relative to cell 0
+                        // per 2-line step k the line runs from the edge at the
+                        // step's top to the edge at its bottom (plus its width):
+                        // one unbroken line, also where the edge is nearly flat
                         .var xs = List()
+                        .var xe = List()
                         .var rmin = 999
                         .var rmax = -999
                         .for (var k=0; k<4; k++) {
-                            .var x = f + floor(d*[2*k+1]/8)
-                            .eval xs.add(x)
-                            .eval rmin = min(rmin, x)
-                            .eval rmax = max(rmax, x+w)
+                            .var xa = f + floor(d*2*k/8)
+                            .var xb = f + floor(d*[2*k+2]/8)
+                            .eval xs.add(min(xa, xb))
+                            .eval xe.add(max(xa, xb) + w)
+                            .eval rmin = min(rmin, min(xa, xb))
+                            .eval rmax = max(rmax, max(xa, xb) + w)
                         }
                         .var j0 = floor(rmin/4)
                         .var j1 = floor([rmax-1]/4)
@@ -4927,10 +4680,10 @@ emitSprite(oShadow, 1.0)
                                     .var m = 0
                                     .if (s == 0) {
                                         // left: grass | white line | road
-                                        .eval m = x < xs.get(k) ? 0 : [x < xs.get(k)+w ? 2 : 1]
+                                        .eval m = x < xs.get(k) ? 0 : [x < xe.get(k) ? 2 : 1]
                                     } else {
                                         // right: road | white line | grass
-                                        .eval m = x < xs.get(k) ? 1 : [x < xs.get(k)+w ? 2 : 0]
+                                        .eval m = x < xs.get(k) ? 1 : [x < xe.get(k) ? 2 : 0]
                                     }
                                     .eval v = v*4 + m
                                 }
@@ -4968,8 +4721,8 @@ emitSprite(oShadow, 1.0)
     }
     .eval SL_SUBOFS.add(SL_RECOFS.size())
     .for (var b=0; b<3; b++) .print "slope charset " + b + ": " + nextCode.get(b) + " codes"
-    .if (nextCode.get(0) > [MAPSPR-SLOPECS0]/8) .error "slope charset 0 runs into the map sprite"
-    .if (nextCode.get(1) > [$75c0-SLOPECS1]/8) .error "slope charset 1 runs into the player's sprites"
+    .if (nextCode.get(0) > [$6d80-SLOPECS0]/8) .error "slope charset 0 runs into the player's sprites"
+    .if (nextCode.get(1) > [$7600-SLOPECS1]/8) .error "slope charset 1 runs into the player's sprites"
     .if (nextCode.get(2) > [LIGHTSPR-SLOPECS2]/8) .error "slope charset 2 runs into the light sprite"
     .print "slope records: " + SL_RECOFS.size() + ", pool " + SL_POOL.size() + " bytes"
 }
@@ -4981,8 +4734,8 @@ emitSprite(oShadow, 1.0)
     emitKart(kR1A, 1.0, 24, 12)
     emitKart(kR1A, 0.75, 24, 0)
     emitKart(kR1A, 0.75, 24, 12)
-             .fill $75c0-$7000, SL_CS.get(2048+i)
-    .for (var i=6; i<14; i++) emitPlayer(i)
+             .fill $7600-$7000, SL_CS.get(2048+i)
+    .for (var i=7; i<14; i++) emitPlayer(i)
              .fill $7800-$77c0, SL_CS.get(2048+$7c0+i)
              .fill $7e00-$7800, SL_CS.get(4096+i)
     .for (var i=14; i<17; i++) emitPlayer(i)

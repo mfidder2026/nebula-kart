@@ -6,7 +6,7 @@
 //  Imported at the end of race.asm; lives after the slope tables.
 // =====================================================================
 
-*=$a400 "Front end"
+*=* "Front end"               // right after the slope tables
 
 .const TSCR = $0400             // title screen (bank 0)
 
@@ -654,6 +654,7 @@ setupTrack: {
 !:      sta objT,y
         dey
         bpl !--
+        ldx trackNo
         lda segLo,x             // the curve per step, from (steps, curve) segments
         sta recP
         lda segHi,x
@@ -671,7 +672,7 @@ sg:     lda (recP),y
         dec tmp
         bne !-
         jmp sg
-sd:     jsr mapTrack            // the map sprite and the dot's positions
+sd:     jsr mapTrack            // the points of the map in the panel
         // the road's curve: the sum of 4 steps (j-2..j+1) / 2, so bends fade in
         ldx #0
 sm:     txa
@@ -726,9 +727,13 @@ sm:     txa
         lda lineCol,x
         sta stCol+2
         sta stCol+5
-        sta fix23+5
         sta fix23+6
         sta fix23+7
+        // the first two road lines (where the edge lines meet) in the colour
+        // of the ground: the road starts at the horizon as a point
+        lda fix21+5
+        sta fix22+5
+        sta fix23+5
         rts
 }
 
@@ -736,7 +741,7 @@ sm:     txa
 setDunes: {
         ldx #119
         lda duneCol
-!:      sta $d800+9*40,x
+!:      sta $d800+1*40,x
         dex
         bpl !-
         rts
@@ -857,18 +862,18 @@ lapDone: {
         lda rs
         cmp #1
         bne done
-        lda lap
-        cmp #1
+        lda lap                 // (lap 1 starts at the first time over the line)
+        cmp #2
         bne !+
         ldx #M_LAP2
         lda #100
         jmp showMsg
-!:      cmp #2
+!:      cmp #3
         bne !+
         ldx #M_FINAL
         lda #100
         jmp showMsg
-!:      cmp #3
+!:      cmp #4
         bne done
         lda #2
         sta rs
@@ -987,7 +992,7 @@ behind: dex
         rts
 }
 
-// message X in the HUD (row 1, columns 0-21) for A ticks (0 = until the next)
+// message X in the panel's message line for A ticks (0 = until the next)
 showMsg: {
         bit isLocal             // another C64's kart: not on this screen
         bmi !+
@@ -999,10 +1004,9 @@ showMsg: {
         sta recP+1
         ldy #21
 !:      lda (recP),y
-        sta SCREEN0+40,y
-        sta SCREEN1+40,y
+        sta PSCR+PROW*40+MSGCOL,y
         lda #7
-        sta $d800+40,y
+        sta $d800+PROW*40+MSGCOL,y
         dey
         bpl !-
         rts
@@ -1010,10 +1014,9 @@ showMsg: {
 restoreNames: {
         ldy #21
 !:      lda hudText+40,y
-        sta SCREEN0+40,y
-        sta SCREEN1+40,y
+        sta PSCR+PROW*40+MSGCOL,y
         lda hudColor+40,y
-        sta $d800+40,y
+        sta $d800+PROW*40+MSGCOL,y
         dey
         bpl !-
         rts
@@ -1055,7 +1058,7 @@ trkMsg:      .byte 0, 1, 2, 17, 18     // the message with each track's name
 //  road, rumble: flat ground and road, only the rumble alternates), far land behind a crest, dune colour RAM
 // ---------------------------------------------------------------------
 // per track: the colour of the white edge lines (red on the snow)
-lineCol:     .byte 1, 2, 7, 3, 1
+lineCol:     .byte 1, 2, 1, 1, 1
 stCol:       .byte 8, 12, 2, 8, 12, 1
 farCol:      .byte 9
 duneCol:     .byte 15
@@ -1358,28 +1361,42 @@ titleRle:    .fill rle.size(), rle.get(i)
 
 // the track maps (tools/trackmap.py) and the start light (road.asm)
 #import "gen/maps.asm"
-// start light (hires 24 x 21, shown expanded): a row of three lamps;
-// lit = a filled disc, dark = a ring. Frames: 0-3 red lamps lit, 4 all
-// (green), 5 the kart's dot for the map
-.function lampOn(x, y, n) {
-    .for (var l=0; l<3; l++) {
-        .var cx = 5 + 7*l
-        .var d = sqrt(pow(x-cx, 2) + pow(y-9, 2))
-        .if (d <= 3.1) .return [l < n || d >= 2.2] ? 1 : 0
-    }
-    .if ((y == 4 || y == 14) && x >= 1 && x <= 22) .return 1        // housing
-    .if ((x == 1 || x == 22) && y >= 4 && y <= 14) .return 1
-    .if (y > 14 && y <= 20 && x >= 11 && x <= 12) .return 1        // post
+// The start light: a black housing with three round lamps stacked, both
+// sprites expanded. Sprite 7 (multicolour, below): the housing in its own
+// colour (dark grey) with the dark lamps in black ($d025). Sprite 6 (hires, on top):
+// the lamps that are lit. Lamp frames: 0-3 red lamps lit from the top, 4
+// all three (green); frame 5 is the kart's dot for the map (multicolour).
+.function lampDist(x, y, l) { .return sqrt(pow(x+0.5-LAMPX, 2) + pow(y+0.5-[4+7*l], 2)) }
+.function lampLit(x, y, n) {
+    .for (var l=0; l<n; l++) .if (lampDist(x, y, l) <= 3.4) .return 1
     .return 0
+}
+.function houseMc(m, y) {               // multicolour pixel m (hires x 2m, 2m+1)
+    .if (m < 4 || m > 8) .return 0
+    .if ((m == 4 || m == 8) && (y == 0 || y == 20)) .return 0
+    .for (var l=0; l<3; l++) {
+        .if (lampDist(2*m, y, l) <= 3.2 && lampDist(2*m+1, y, l) <= 3.2) .return 1
+    }
+    .return 2
+}
+.function dotMc(m, y) {                 // a round dot, 3 x 5 multicolour pixels
+    .if (y >= 5 || m >= 3) .return 0
+    .if ((y == 0 || y == 4) && m != 1) .return 0
+    .return 2
 }
 .function lightByte(f, y, b) {
     .var v = 0
-    .for (var x=0; x<8; x++) {
-        .var p = 0
-        .if (f < 5) .eval p = lampOn(b*8+x, y, f==4 ? 3 : f)
-        else .eval p = [b == 0 && y < 5 && x < 5 && abs(x-2)+abs(y-2) < 4] ? 1 : 0   // the dot: 5 x 5
-        .eval v = v*2 + p
+    .if (f < 5) {
+        .for (var x=0; x<8; x++) .eval v = v*2 + lampLit(b*8+x, y, f==4 ? 3 : f)
+    } else {
+        .for (var m=0; m<4; m++) .eval v = v*4 + dotMc(b*4+m, y)
     }
     .return v
 }
-lightFrames: .fill 6*63, lightByte(floor(i/63), floor(mod(i,63)/3), mod(i,3))
+.function houseByte(y, b) {
+    .var v = 0
+    .for (var m=0; m<4; m++) .eval v = v*4 + houseMc(b*4+m, y)
+    .return v
+}
+lightFrames: .fill 5*63, lightByte(floor(i/63), floor(mod(i,63)/3), mod(i,3))
+houseData:   .fill 63, houseByte(floor(i/3), mod(i,3))

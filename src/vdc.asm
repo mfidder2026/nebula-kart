@@ -314,14 +314,12 @@ put:    jsr vdcCell
         rts
 }
 
-// A = track step: char in A, attribute in X (gate, crest, start, road)
+// A = track step: char in A, attribute in X (gate, start, road)
 cellOf: {
         tax
         beq start
         and #31
         beq gate
-        cmp #CRESTS
-        beq crest
         lda #$20
         ldx #VA_REV+1
         rts
@@ -330,9 +328,6 @@ start:  lda #$20
         rts
 gate:   lda #$20
         ldx #VA_REV+13
-        rts
-crest:  lda #$1e                // arrow up
-        ldx #VA_REV+12
         rts
 }
 
@@ -544,11 +539,13 @@ ln:     stx vk
         lda lap
         jmp gl
 !:      lda oLap-1,x
-gl:     cmp #3
+gl:     cmp #0                  // (0 on the grid: lap 1)
+        bne !+
+        lda #1
+!:      cmp #4
         bcc !+
-        lda #2
-!:      clc
-        adc #$31
+        lda #3
+!:      ora #$30
         jsr vdcPut
         lda #$2f
         jsr vdcPut

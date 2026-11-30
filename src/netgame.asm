@@ -346,12 +346,11 @@ ai:     ldx #0
         rts
 }
 
-// the names in the order of ordK in the HUD's message row, each in its kart's colour
+// the names in the order of ordK in the panel's message line, each in its kart's colour
 showOrder: {
         ldx #21
         lda #$20
-!:      sta SCREEN0+40,x
-        sta SCREEN1+40,x
+!:      sta PSCR+PROW*40+MSGCOL,x
         dex
         bpl !-
         ldy #0                  // place
@@ -367,10 +366,9 @@ sp:     sty tmp
         tay
         ldx tmp2
 !:      lda NAMEROW,x
-        sta SCREEN0+40,y
-        sta SCREEN1+40,y
+        sta PSCR+PROW*40+MSGCOL,y
         lda taken
-        sta $d800+40,y
+        sta $d800+PROW*40+MSGCOL,y
         inx
         iny
         dec best

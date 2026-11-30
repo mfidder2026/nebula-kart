@@ -198,11 +198,11 @@ doRow:
         inc profRows+1
 !:
 #endif
-        lda rowLo+12,x
+        lda rowLo+4,x
         sta rowPtr
         sta edgeL.smcF+1
         sta edgeR.smcF+1
-        lda rowHi+12,x
+        lda rowHi+4,x
         clc
         adc backAdd
         sta rowPtr+1
@@ -330,41 +330,32 @@ rowDL:       .fill NROWS, <round(KZ/[8*i+5])
 rowDH:       .fill NROWS, >round(KZ/[8*i+5])
 
 // =====================================================================
-//  The map (sprite 6, top right) with a dot for the kart, and the start
-//  light (sprite 7, before the start and at GO). Alone on the track only:
-//  in a network game the multiplexer needs sprites 4-7.
+//  The starter: an alien on a hover saucer (sprite 4) holds a rod (sprite
+//  5) with the start light on its line: the housing in sprite 7
+//  (multicolour), the lit lamps over it in sprite 6 (hires). It comes down
+//  in the countdown's first second, shows red, red, red, green, and flies
+//  up and away a second after GO. Alone on the track only: in a network
+//  game the multiplexer needs sprites 4-7. While it is there, slots 0 and
+//  1 take rivals only below it.
 // =====================================================================
-.const MAPSX    = 24+320-48-6   // the map sprite (expanded): screen position
-.const MAPSY    = 70
-.const LIGHTX   = 24+160-24
-.const LIGHTY   = 68
 mapSprites: {
+        lda #0
+        sta lightOn
         lda netMode
         beq !+
         rts
+!:      lda gameMode            // the demo has no starter
+        bne !+
+        rts
 !:      ldx shBase
-        lda #<MAPSX
-        sta shadow+12,x
-        lda #MAPSY
-        sta shadow+13,x
-        lda #15
-        sta shadow+26,x
-        lda #MAPPTR
-        sta shadow+30,x
-        lda msb
-        ora #$40
-        sta msb
-        lda expo
-        ora #$40
-        sta expo
-        lda ena
-        ora #$c0
-        sta ena
-        // sprite 7: the start light, or the kart's dot on the map
-        lda gameMode
-        beq dot
         lda raceState
         bne green
+        lda cntT                // coming down: 1 line per tick above 150 ticks
+        sec
+        sbc #150
+        bcs !+
+        lda #0
+!:      sta sDy
         ldy #0                  // lamps lit: 0 above 150 ticks, then 1, 2, 3
         lda cntT
         cmp #151
@@ -379,60 +370,76 @@ mapSprites: {
 lamps:  lda #2                  // red
         bne light
 green:  cmp #1
-        bne dot
-        lda timeS               // the first second after GO: all green
-        bne dot
-        ldy #4
+        bne gOff
+        lda #0
+        sta sDy
+        lda timeS               // GO: green; a second later it flies away
+        beq gGo
+        cmp #1
+        bne gOff
+        lda #50
+        sec
+        sbc timeF
+        asl
+        sta sDy
+gGo:    ldy #4
         lda #5
-light:  sta shadow+27,x
-        lda #<LIGHTX
+        bne light
+gOff:   rts
+light:  sta shadow+26,x         // sprite 6: the lit lamps
+        lda #1
+        sta lightOn
+        lda #11                 // sprite 7: the housing, dark grey
+        sta shadow+27,x
+        lda #5                  // the alien: green; its rod: light grey
+        sta shadow+24,x
+        lda #15
+        sta shadow+25,x
+        lda #FIGX
+        sta shadow+8,x
+        lda #RODX
+        sta shadow+10,x
+        lda #LIGHTX
+        sta shadow+12,x
         sta shadow+14,x
+        lda #FIGY
+        sec
+        sbc sDy
+        bcs !+
+        lda #0
+!:      sta shadow+9,x
+        lda #RODY
+        sec
+        sbc sDy
+        bcs !+
+        lda #0
+!:      sta shadow+11,x
         lda #LIGHTY
+        sec
+        sbc sDy
+        bcs !+
+        lda #0
+!:      sta shadow+13,x
         sta shadow+15,x
         lda msb
-        and #$7f
+        and #$0f
         sta msb
         lda expo
-        ora #$80
+        ora #$f0
         sta expo
-        jmp frame
-dot:    lda zLo                 // the kart's step: (z + CAMOFS) >> 6
-        clc
-        adc #CAMOFS
-        sta tLo
-        lda zHi
-        adc #0
-        sta tHi
-        lda tLo
-        asl
-        rol tHi
-        asl
-        rol tHi
-        lda tHi
-        and #127
-        tay
-mx:     lda mapX,y              // (the current track: set by mapTrack)
-        clc
-        adc #<[MAPSX-2]
-        sta shadow+14,x
-        lda #0
-        adc #>[MAPSX-2]
-        beq !+
-        lda msb
-        ora #$80
-        sta msb
-!:
-my:     lda mapY,y
-        clc
-        adc #MAPSY-2
-        sta shadow+15,x
-        lda #7                  // yellow: it stands out on the grey map
-        sta shadow+27,x
-        ldy #5
-frame:  lda #LIGHTPTR
+        lda ena
+        ora #$f0
+        sta ena
+        lda #FIGPTR
+        sta shadow+28,x
+        lda #RODPTR
+        sta shadow+29,x
+        lda #LIGHTPTR
+        sta shadow+30,x
+        lda #HOUSEPTR
         sta shadow+31,x
         cpy lightNow            // a new picture: copy it into the sprite
-        beq !+
+        beq off
         sty lightNow
         lda lightLo,y
         sta src+1
@@ -441,45 +448,153 @@ frame:  lda #LIGHTPTR
         ldy #62
 src:    lda $ffff,y
         sta LIGHTSPR,y
+        lda houseData,y         // (the housing never changes)
+        sta HOUSESPR,y
         dey
         bpl src
-!:      rts
+off:    rts
 }
+sDy:         .byte 0            // the starter's height above its place
 lightNow:    .byte $ff
-lightLo:     .fill 6, <[lightFrames+63*i]
-lightHi:     .fill 6, >[lightFrames+63*i]
+lightOn:     .byte 0            // 1: the start light uses slot 1 (sprites 6, 7) at the top
+lightLo:     .fill 5, <[lightFrames+63*i]
+lightHi:     .fill 5, >[lightFrames+63*i]
 
-// the track's map into the map sprite, and the tables for the dot
+// this track's map points for the panel (panelInit draws the map)
 mapTrack: {
         ldx trackNo
-        lda mapSL,x
-        sta src+1
-        lda mapSH,x
-        sta src+2
-        ldy #62
-src:    lda $ffff,y
-        sta MAPSPR,y
-        dey
-        bpl src
         lda mapXL,x
-        sta mapSprites.mx+1
+        sta mapXp
+        sta panelIcons.mx+1
         lda mapXH,x
-        sta mapSprites.mx+2
+        sta mapXp+1
+        sta panelIcons.mx+2
         lda mapYL,x
-        sta mapSprites.my+1
+        sta mapYp
+        sta panelIcons.my+1
         lda mapYH,x
-        sta mapSprites.my+2
+        sta mapYp+1
+        sta panelIcons.my+2
+        lda lineCol,x           // the map's edge: the track's edge colour
+        ora #8
+        sta edgeColM
         lda #$ff
         sta lightNow
         rts
 }
-mapSL:       .fill NTRACKS, <[mapSpr+63*i]
-mapSH:       .fill NTRACKS, >[mapSpr+63*i]
 mapXL:       .fill NTRACKS, <[mapX+128*i]
 mapXH:       .fill NTRACKS, >[mapX+128*i]
 mapYL:       .fill NTRACKS, <[mapY+128*i]
 mapYH:       .fill NTRACKS, >[mapY+128*i]
 
+
+// =====================================================================
+//  Red and white stripes on the edges: $d023 (the edge colour) changes at
+//  the raster line where a stripe begins. A stripe is 32 units long; from
+//  road line STRIPEL on (where a stripe is at least 3 lines tall), above it
+//  the edge keeps the track's colour. Every list entry carries all colours,
+//  so a stripe's colour goes into each entry below its start. In: gt = the
+//  end of the list.
+// =====================================================================
+.const STRIPEA  = 2             // red
+.const STRIPEB  = 1             // white
+stripes: {
+#if NOSTRIPES
+        rts
+#endif
+        lda zHi                 // zh = z / 2 (only its low 5 bits count)
+        lsr
+        lda zLo
+        ror
+        sta zh
+        // from road line STRIPEL: the colour there
+        lda hD2+STRIPEL
+        clc
+        adc zh
+        jsr colOf
+        lda #HORIZON+STRIPEL
+        jsr stripeAt
+        // the stripes' starts below it: h + zh a multiple of 16
+        lda hD2+STRIPEL
+        clc
+        adc zh
+        and #15
+        sta hb
+        lda hD2+STRIPEL
+        sec
+        sbc hb
+        ldx hb
+        bne sl
+        sec
+        sbc #16
+sl:     sta hb
+        cmp hD2+NLINES-1        // below the last line: done
+        bcc done
+        beq done
+        tax
+        lda firstBelow2,x
+        cmp #$ff
+        beq done
+        clc
+        adc #HORIZON
+        tax                     // not on a badline: the CPU may get no cycle
+        and #7                  // there (with sprites), so one line later
+        cmp #3
+        bne !+
+        inx
+!:      txa
+        pha
+        lda hb                  // the colour just below the start
+        sec
+        sbc #1
+        clc
+        adc zh
+        jsr colOf
+        pla
+        jsr stripeAt
+        lda hb
+        sec
+        sbc #16
+        bcs sl
+done:   rts
+colOf:  and #$10
+        beq !+
+        lda #STRIPEA
+        .byte $2c               // (bit: skips the next lda)
+!:      lda #STRIPEB
+        sta sCol
+        rts
+}
+zh:          .byte 0
+hb:          .byte 0
+sCol:        .byte 0
+
+// the stripe colour sCol from raster line A on: an entry within one line
+// of it (the interrupt needs two lines between two of them), or a new one
+stripeAt: {
+        sta tmp2
+        ldx back
+        lda listBaseTab,x
+        tay
+!:      lda Lline,y
+        beq new
+        sec
+        sbc tmp2
+        clc
+        adc #2
+        cmp #5                  // line - A in -2..2
+        bcc set
+        iny
+        bne !-
+new:    lda tmp2
+        jsr insert
+set:    lda sCol
+!:      sta L23,y               // this entry and all below it
+        iny
+        ldx Lline,y
+        bne !-
+        rts
+}
 
 // =====================================================================
 //  The start/finish line: a white band across the asphalt, made with the
@@ -509,8 +624,6 @@ startLine: {
         lda lnD4,y
         cmp #NLINES
         bcs out                 // too near (under the kart) or too far
-        cmp cutL
-        bcc out                 // behind a hill crest
         sta zx0                 // first road line of the band
         tya
         sec
@@ -519,30 +632,35 @@ startLine: {
         tay
         lda lnD4,y
         cmp #NLINES
-        bcc !+
-bottom: lda #NLINES             // to the bottom of the screen
-!:      cmp zx0
-        bne !+
-        adc #0                  // (C set) at least one line
-!:      sta zx1
-        // the end first: colours as they are at that line
+        bcs bottom
+        sta zx1
+        // the IRQ needs 3 raster lines between two colour changes
+        sec
+        sbc zx0
+        cmp #3
+        bcs !+
+        lda zx0
+        adc #3                  // (C clear)
         cmp #NLINES
-        bcs top
-        tax
+        bcs bottom
+        sta zx1
+!:      // the end first: the road colour again
+        ldx zx1
         lda lineRas,x
-        jsr insert
-        lda L22-1,y             // the road colour from the entry before
+        jsr nearEntry
+        lda fix22+FX_ROAD+2
         sta L22,y
+        lda Lline,y
+        sta mR
+        jmp top
+bottom: lda #$ff                // the band goes on to the bottom of the screen
+        sta mR
 top:    ldx zx0
         lda lineRas,x
-        jsr insert
-        sty mL                  // the band's first entry
+        jsr nearEntry
         lda #1                  // white road, the ground as it is
         sta L22,y
         // entries inside the band: white road too
-        ldx zx1
-        lda lineRas,x
-        sta mR
 !:      iny
         lda Lline,y
         beq out
@@ -552,6 +670,29 @@ top:    ldx zx0
         sta L22,y
         bne !-
 out:    rts
+}
+
+// the list entry for a colour change at raster line A: an entry within one
+// line of it (the IRQ needs two lines between two changes), or a new one.
+// Out: Y = its index
+nearEntry: {
+        sta tmp2
+        ldx back
+        lda listBaseTab,x
+        tay
+!:      lda Lline,y
+        beq new
+        sec
+        sbc tmp2
+        clc
+        adc #1
+        cmp #3                  // line - A in -1..1
+        bcc found
+        iny
+        bne !-
+new:    lda tmp2
+        jmp insert
+found:  rts
 }
 
 // a new list entry at raster line A (sorted in): copies the colours of the
@@ -598,5 +739,12 @@ found:  sty tmp
         sta L23,y
         lda #0
         sta L18,y
-        rts
+        lda Lline-1,y           // after the horizon entry (its first two road
+        cmp #HORIZON            // lines in the ground's colours): the road's
+        bcs !+
+        lda fix22+6
+        sta L22,y
+        lda fix23+6
+        sta L23,y
+!:      rts
 }

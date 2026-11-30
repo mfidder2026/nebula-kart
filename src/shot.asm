@@ -6,7 +6,7 @@
 .const SHOT_TRACK = cmdLineVars.containsKey("SHOT_TRACK") ? cmdLineVars.get("SHOT_TRACK").asNumber() : 0
 .const SHOT_PAT = cmdLineVars.containsKey("SHOT_PAT") ? cmdLineVars.get("SHOT_PAT").asNumber() : 0
 .const HALT_AT = cmdLineVars.containsKey("HALT_AT") ? cmdLineVars.get("HALT_AT").asNumber() : 1000
-*=$3d40 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
+*=$3e00 "Shot test"              // below $A000: the halt must not lie under the BASIC ROM
 shotStart: {
 #if SHOTMENU
         lda $dd00               // the choice screen only (to look at it)
@@ -56,6 +56,8 @@ idle:   lda #$10
 steer:  .byte 8, 8, 4, 4, 8, 8, 4, 4
 }
 shotCheck: {
+sweep_brk:                      // (a test tool stops here after every render)
+        nop
         lda frameCnt            // frames since the last render
         sec
         sbc shotPF
@@ -214,3 +216,11 @@ calN:   .word 0
 shotHist: .fill 5, 0
 *=$3f20
 profSum: .fill 24, 0
+*=$3f80 "Slope range statistics"
+dsMin:  .fill 26, $ff
+dsMax:  .fill 26, 0
+chkCol:  .byte 0                // IRQCHK: colour writes on a wrong line, the last such line
+chkColL: .byte 0
+chkSw:   .byte 0                // charset switches not at the end of their line
+chkSwL:  .byte 0
+chkLn:   .byte 0

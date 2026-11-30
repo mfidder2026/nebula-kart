@@ -140,8 +140,9 @@
     .byte 0
 }
 // where the 22 sprites live: gaps in the video bank (the unused codes at
-// the end of the three slope charsets, PBUF, and $67c0 after the work RAM)
+// the end of the three slope charsets, PBUF, $67c0 after the work RAM, and
+// $4880 in the old HUD font)
 .var playerAdr = List().add($6d80, $6dc0, $6e00, $6e40, $6e80, $6ec0,
-    $75c0, $7600, $7640, $7680, $76c0, $7700, $7740, $7780,
+    $4880, $7600, $7640, $7680, $76c0, $7700, $7740, $7780,
     $7e00, $7e40, $7e80, $7f00, $7f40, $7f80, $7fc0, $67c0).lock()
 .function pSpr(i) { .return [playerAdr.get(i)-$4000]/64 }

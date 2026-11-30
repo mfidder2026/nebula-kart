@@ -1,8 +1,9 @@
 # Nebula Kart
 
 A pseudo-3D kart racer for the Commodore 64, written in 6502 assembly (Kick Assembler).
-Karts race on five circuits on alien worlds at a steady 25 frames per second, with parallax
-skies, hills, a start light and a map of the track.
+Four karts race on five flat circuits on alien worlds at a steady 25 frames per second. The road
+is on top, with a parallax sky; below it a panel shows the race data and a map of the whole track
+with every kart on it.
 
 Nebula Kart has its own theme, characters and tracks. Classic arcade racers inspired some of
 the techniques, not the graphics, names or levels.
@@ -15,7 +16,7 @@ the techniques, not the graphics, names or levels.
 
 Download `nebula-kart.d64` or `nebula-kart.prg` from the [latest release](../../releases/latest).
 
-- **Real C64:** `LOAD"*",8,1` and `RUN`. The program is packed (107 blocks) and unpacks itself
+- **Real C64:** `LOAD"*",8,1` and `RUN`. The program is packed (108 blocks) and unpacks itself
   after loading; a fast loader cartridge or an SD2IEC/Ultimate still helps.
 - **VICE:** drag the `.prg` or `.d64` onto `x64sc`, or run `x64sc -autostart nebula-kart.prg`.
 
@@ -23,9 +24,9 @@ Joystick in **port 2**. Fire or up accelerates, down brakes, left and right stee
 
 ## The game
 
-Nebula Kart is being rebuilt as a kart simulation. For now you race alone: the rivals, the
-energy cells, launch pads, rocks and roadside objects are off in a one-player game (the network
-game still has them).
+Nebula Kart is being rebuilt as a kart simulation. You race three karts driven by the computer;
+the energy cells, launch pads, rocks and roadside objects are off in a one-player game for now
+(the network game still has them).
 
 - **Choose your race** after the title: the cup (all five tracks) or one track.
 - **Five kart circuits**, narrow and twisty, each with its own colour theme:
@@ -34,13 +35,18 @@ game still has them).
   - **Lava Rift**: technical, dark rocks and a red glow.
   - **Neon Canyon**: tight S-bends at night.
   - **Moss Moon**: fast sweepers and one hairpin through green hills.
-- **Three laps per track.** The clock counts your race time.
-- **Start light:** three lamps turn red one by one, then all three jump to green: GO!
-- **Start/finish line:** a white band across the track; cross it to complete a lap.
-- **Map:** a small map of the circuit top right, with a yellow dot where you are.
+- **Three laps per track.** The clock counts your race time in minutes, seconds and hundredths.
+- **The grid:** the four karts start in two rows of two, behind the start/finish line. You start
+  at the back; the computer's karts speed up as you do.
+- **The starter:** a little green alien of our own, with one big eye and two feelers, comes down
+  on its hover saucer. On the line of its fishing rod hangs the start light: three round lamps
+  turn red one by one from the top, then all three jump to green: GO! A second later it flies
+  away.
+- **Start/finish line:** a white band across the track; the first time over it starts lap 1.
+- **The panel** below the road: the lap, the race time, your position as a big number, your
+  speed, a message line, and a map of the whole track with all four karts on it.
 - **Brake for the bends:** the force that pushes you out of a curve grows with the square of
   your speed. At top speed a hairpin pushes harder than you can steer: brake first.
-- **Hills:** the road disappears behind each crest; go over one fast and your kart makes a hop.
 - **Off the road** (beyond the edge lines) you slow down.
 - **Title screen** with music, a high-score table with name entry, and a demo race when nobody
   presses fire.
@@ -55,8 +61,16 @@ game still has them).
     From the kart up to the horizon, each road row adds the curve at its own distance to a
     slope, and the slope to a sideways shift. A bend first shows at the horizon and comes
     towards you, and the road under the kart always points straight ahead.
-  - Every row has slanted edges (thin edge lines in `$d023`, one colour per track), drawn
-    with three generated slope character sets, 4 steps of 2 raster lines per row.
+  - Every row has slanted edges, drawn with three generated slope character sets, 4 steps
+    of 2 raster lines per row. In each step the edge line runs from where the edge is at the
+    step's top to where it is at its bottom, so the line stays unbroken also where a bend
+    makes it nearly flat. The range of slopes each row is built for was measured in the game
+    (a test build records the slope every row asks for, over whole laps on every track).
+  - **Red and white stripes** on the edges: the edge line is `$d023`, and the colour list
+    changes it at the raster line where each 32-unit stripe begins. From road line 28 on (where
+    a stripe is at least 3 lines tall); further away the edge keeps the track's colour.
+  - The first two raster lines of the road get the colour of the ground: up there the two
+    edge lines meet, so the road starts just below the horizon as a narrow point.
   - The start/finish line is a colour change too: two extra entries in the colour list make
     the asphalt white between two raster lines.
   - Every frame shows one whole road: all rows that changed are drawn into the back buffer
@@ -64,15 +78,39 @@ game still has them).
   - The display swaps buffers on even frames only, so the game runs at a steady 25 frames per
     second (two game ticks per frame). The raster interrupts for the stripes take about a
     third of the CPU, so 50 complete frames per second do not fit.
-- **Stripes and hills cost no drawing:** a raster interrupt changes `$d021`-`$d023` per line.
-  - The stripe edges come from a single lookup table.
-  - A hill crest is a colour change: the road above the crest line gets the colour of the far
-    land.
+- **Screen:** rows 0-3 the sky, rows 4-16 the road, rows 17-24 the panel (`src/panel.asm`).
+  - The VIC bank `$4000`-`$7FFF` is full, so the panel lives in bank 3: its screen at `$F000`, its
+    character set at `$F800`, its sprites at `$F400` (the KERNAL is off, so the CPU sees RAM
+    there).
+  - At the end of the road's last raster line an interrupt switches the background (cycle 61,
+    in the right border), the VIC bank `$dd00` and `$d018` (cycles 2 and 6 of the badline). The
+    frame interrupt switches back.
+  - The map is drawn when a race starts, from 128 points per track (`tools/trackmap.py`): a
+    brush puts multicolour pixels into characters that are taken as they are needed (the edge
+    first, then the asphalt over it, then the start/finish line).
+  - The four kart icons on the map are sprites 0-3, used again below the player's kart: their
+    positions are set right after the split.
+- **Colour changes per raster line** (`$d021`-`$d023`, `$d016`, `$d018`) come from a sorted list
+  that the raster interrupt works through:
+  - The interrupt comes two lines early and waits for its line in a 7-cycle loop, so every
+    write lands on a known cycle: the colours in the left border, before the first pixel of the
+    road.
+  - A switch to the next slope character set is written at the end of the line before a new
+    character row (cycles 56-62), after the last character fetch and before the badline.
+  - `$d023` is written first, at cycle 6-12. Stripes keep off badlines, where the CPU may get
+    no cycle at all when sprites are on the line.
+  - Two colour changes need a little room: a stripe or the start/finish line that falls within
+    two lines of another change shares its entry. The wait for a line never waits a whole frame
+    when a line was missed.
+  - A colour change close by goes before a sprite reload (a reload may wait seven lines). On
+    lines with many sprites the sprite fetches can still delay a change by some cycles: then a
+    stripe may start one line lower on one side.
 - **Parallax sky** ([three moments in a curve](docs/parallax.png)):
   - Mountains, mesas and dunes each have their own fine horizontal scroll (`$d016`), set by the
     raster interrupt at the end of the line above each strip.
   - The layers move at ratios 1:2:8, in curves and when you steer.
 - **Handling** (after studying Pitstop II, see [docs/pitstop2-study.md](docs/pitstop2-study.md)):
+  - The tracks are flat: no hills, no hops. The kart sits on the road.
   - Steering builds up a sideways velocity; reversing is twice as quick, and without steering
     it dies down.
   - The curve pushes the kart outwards with a force that grows with the square of the speed:
@@ -80,6 +118,11 @@ game still has them).
   - The camera stays put while the kart is on the road, as in Pitstop II: the kart moves
     across the screen and steering costs no road drawing. Beyond 56 pixels from the centre
     the camera follows.
+- **The starter:** sprites 4-7, all expanded: the alien (4, multicolour), its rod and line (5,
+  hires), the lit lamps (6, hires) over the housing with the dark lamps (7, multicolour).
+  While it is there, the multiplexer puts rival karts in those sprites only below it.
+- **Laps:** the grid stands just before the end of the lap, so the first time over the line
+  starts lap 1 and the fourth is the finish.
 - **Sprites:**
   - The kart (`src/kart.asm`) is one drawing of 48 x 21 pixels, seen from behind: helmet,
     front wheels, bodywork, big rear tyres with turning treads, a bumper with tail lights and
@@ -104,7 +147,8 @@ game still has them).
   - The game runs as a fixed tick in the main loop, and the interrupt only displays.
   - This is the basis for a lockstep network version.
 - **Memory:**
-  - The front end (title, music, high scores, game flow, tracks) lives at `$AD00`.
+  - The front end (title, music, high scores, game flow, tracks) follows the slope tables (from
+    about `$A2F0`).
   - The C128 monitor code is stored at `$5000` and `$6000` in the file and copied to `$E000`
     at start.
 
@@ -156,6 +200,13 @@ Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Asse
 - `SHOTMENU` (with `SHOT`): shows the choice of race and stays there.
 - `PROF` (with `SHOT`): the longest and the total time of each part of the render in cycles
   (CIA 2 timer A), and how many ticks each render took.
+- `DSTAT` (with `SHOT`): per road row and side the smallest and largest slope asked for
+  (`dsMin`, `dsMax`), to check the slope character sets.
+- `IRQCHKC`, `IRQCHKS` (with `SHOT`): count the colour changes and charset switches that did not
+  land on their raster line (`chkCol`, `chkSw`).
+- `NOSTRIPES`: no stripes on the edges.
+- After every render the program passes the label `sweep_brk`: a tool can stop there and read
+  the road rows just drawn.
 
 ## Sources
 
@@ -165,8 +216,9 @@ Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Asse
 | `src/road.asm` | The road: OutRun-style curves and drawing the road rows |
 | `src/kart.asm` | The kart drawing and the sprites made from it |
 | `src/shot.asm` | Test build: scripted races, screenshots and timing |
-| `src/gen/maps.asm` | The track maps, made by `tools/trackmap.py` from the tracks in `front.asm` |
-| `tools/trackmap.py` | Walks each lap to draw its map and the kart's position per step |
+| `src/panel.asm` | The panel below the road: race data, the track map, the kart icons, the split |
+| `src/gen/maps.asm` | The map points per track and step, made by `tools/trackmap.py` from `front.asm` |
+| `tools/trackmap.py` | Walks each lap and scales it to the panel's map |
 | `src/front.asm` | Title screen, music, high scores, game flow, the cup, colour themes, track layouts |
 | `src/vdc.asm` | The C128 80-column race monitor |
 | `src/netgame.asm`, `src/netgame.inc` | The network build (`-define NET`) for Commodore64_Gameserver |
