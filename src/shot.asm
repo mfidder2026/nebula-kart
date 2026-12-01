@@ -34,6 +34,12 @@ shotStart: {
         jsr initGame
         lda #SHOT_TRACK
         sta trackNo
+#if SHOT_ONE
+        lda #SHOT_TRACK+1       // as if this one track was chosen (not the cup)
+        sta chosen
+        lda #SHOT_TRACK
+        sta lastTrack
+#endif
         jsr setupTrack
         jmp beginRace
 }

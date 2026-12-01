@@ -28,7 +28,8 @@ Nebula Kart is being rebuilt as a kart simulation. You race three karts driven b
 the energy cells, launch pads, rocks and roadside objects are off in a one-player game for now
 (the network game still has them).
 
-- **Choose your race** after the title: the cup (all five tracks) or one track.
+- **Choose your race** after the title: the cup (all five tracks, a 5000-point bonus when you
+  complete it) or one track.
 - **Five kart circuits**, narrow and twisty, each with its own colour theme:
   - **Dune Run**: easy and flowing, a desert under a purple sky.
   - **Ice Ridge**: two hairpins, snow and ice (red edge lines).
@@ -228,6 +229,7 @@ Test defines (`src/shot.asm`, pass `-define SHOT` and `:NAME=value` to Kick Asse
   a screenshot through VICE's remote monitor.
   `:SHOT_Z=n` starts n units further on the lap. Ticks are counted from the countdown.
 - `SHOTMENU` (with `SHOT`): shows the choice of race and stays there.
+- `SHOT_ONE` (with `SHOT`): the race counts as one chosen track, not as part of the cup.
 - `PROF` (with `SHOT`): the longest and the total time of each part of the render in cycles
   (CIA 2 timer A), and how many ticks each render took.
 - `DSTAT` (with `SHOT`): per road row and side the smallest and largest slope asked for

@@ -915,7 +915,7 @@ nextTrack: {
         inc trackNo
         jmp nt
 cup:
-        lda #4                  // all three: the cup is won, 5000 points
+        lda #4                  // the last track done: the cup is won, 5000 points
         sta raceState
         lda #200
         sta finT
@@ -925,7 +925,12 @@ cup:
         jmp netCupEnd
 !:
 #endif
-        lda #$00
+        lda chosen              // one track chosen: no cup and no cup bonus,
+        beq !+                  // the finish message stays
+        sec
+        rts
+!:
+cupWon: lda #$00
         ldy #$05
         jsr addScore2
         ldx #M_CUP
